@@ -78,6 +78,15 @@ import { Project, Panel, ComicChapter, Title, Category } from './types';
 import { fileToBase64, cropImage, isBlankImage } from './services/imageProcessing';
 import { detectPanels, generatePanelScripts, generateSinglePanelScript, generateSpeech, generateSocialMetadata, updateTitleMemoryCumulative, getKeyPoolStats, classifyError } from './services/gemini';
 import { generateFreeSpeech } from './services/tts';
+import { 
+  generateVoiceStudioSpeech, 
+  fetchVoiceStudioVoices, 
+  checkVoiceStudioHealth,
+  VoiceStudioVoice,
+  DEFAULT_VOICESTUDIO_URL,
+  DEFAULT_VOICESTUDIO_MODEL,
+  DEFAULT_VOICESTUDIO_VOICES 
+} from './services/voiceStudio';
 import { saveProjectToDB, loadProjectFromDB, exportProjectAsZip, importProjectFromZip } from './services/storage';
 
 import {
@@ -194,15 +203,24 @@ export default function App() {
     titles: [],
     chapters: [],
     settings: {
-      globalVoiceId: '',
+      globalVoiceId: 'default',
       globalSpeed: 1.0,
       musicVolume: 0.5,
       language: 'English',
       exportResolution: '1080p',
       exportQuality: 'High',
       scriptLength: 'Normal',
+      voiceEngine: 'voicestudio',
+      voiceStudioUrl: 'http://localhost:3900',
+      voiceStudioModel: 'omnivoice',
     }
   });
+
+  const [voiceStudioVoices, setVoiceStudioVoices] = useState<VoiceStudioVoice[]>(DEFAULT_VOICESTUDIO_VOICES);
+  const [voiceStudioConnected, setVoiceStudioConnected] = useState<boolean | null>(null);
+  const [isCheckingVoiceStudio, setIsCheckingVoiceStudio] = useState<boolean>(false);
+  const [generatingAudioPanelId, setGeneratingAudioPanelId] = useState<string | null>(null);
+  const [playingAudioPanelId, setPlayingAudioPanelId] = useState<string | null>(null);
 
   const [currentCategoryId, setCurrentCategoryId] = useState<string | null>(() => {
     return localStorage.getItem('panelflow_current_category_id') || null;
@@ -235,7 +253,14 @@ export default function App() {
       try {
         const saved = await loadProjectFromDB();
         if (saved) {
-          setProject(saved);
+          const ensuredSettings = {
+            ...saved.settings,
+            voiceEngine: saved.settings?.voiceEngine || 'voicestudio',
+            globalVoiceId: saved.settings?.globalVoiceId || 'default',
+            voiceStudioUrl: saved.settings?.voiceStudioUrl || 'http://localhost:3900',
+            voiceStudioModel: saved.settings?.voiceStudioModel || 'omnivoice',
+          };
+          setProject({ ...saved, settings: ensuredSettings });
           const savedTab = localStorage.getItem('panelflow_active_tab');
           if (savedTab) {
             setActiveTab(savedTab);
@@ -256,6 +281,13 @@ export default function App() {
         const legacy = localStorage.getItem('panelflow_project');
         if (legacy) {
           const parsed = JSON.parse(legacy);
+          parsed.settings = {
+            ...parsed.settings,
+            voiceEngine: parsed.settings?.voiceEngine || 'voicestudio',
+            globalVoiceId: parsed.settings?.globalVoiceId || 'default',
+            voiceStudioUrl: parsed.settings?.voiceStudioUrl || 'http://localhost:3900',
+            voiceStudioModel: parsed.settings?.voiceStudioModel || 'omnivoice',
+          };
           setProject(parsed);
           await saveProjectToDB(parsed);
           localStorage.removeItem('panelflow_project');
@@ -1114,15 +1146,143 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [isSaving]);
 
-  // Load voices (now using Gemini TTS voices)
+  // Load voices & initialize VoiceStudio defaults
   useEffect(() => {
-    if (!project.settings.globalVoiceId) {
-      setProject(prev => ({
-        ...prev,
-        settings: { ...prev.settings, globalVoiceId: 'Kore' }
-      }));
+    setProject(prev => {
+      let changed = false;
+      const nextSettings = { ...prev.settings };
+      if (!nextSettings.voiceEngine) {
+        nextSettings.voiceEngine = 'voicestudio';
+        changed = true;
+      }
+      if (!nextSettings.globalVoiceId) {
+        nextSettings.globalVoiceId = nextSettings.voiceEngine === 'gemini' ? 'Kore' : 'default';
+        changed = true;
+      }
+      if (!nextSettings.voiceStudioUrl) {
+        nextSettings.voiceStudioUrl = DEFAULT_VOICESTUDIO_URL;
+        changed = true;
+      }
+      if (!nextSettings.voiceStudioModel) {
+        nextSettings.voiceStudioModel = DEFAULT_VOICESTUDIO_MODEL;
+        changed = true;
+      }
+      return changed ? { ...prev, settings: nextSettings } : prev;
+    });
+  }, [project.settings.globalVoiceId, project.settings.voiceEngine]);
+
+  const refreshVoiceStudioStatus = useCallback(async (customUrl?: string, customKey?: string) => {
+    setIsCheckingVoiceStudio(true);
+    const targetUrl = customUrl || project.settings.voiceStudioUrl || DEFAULT_VOICESTUDIO_URL;
+    const targetKey = customKey ?? project.settings.voiceStudioApiKey;
+    try {
+      const status = await checkVoiceStudioHealth(targetUrl, targetKey);
+      setVoiceStudioConnected(status.ok);
+      if (status.ok) {
+        const voices = await fetchVoiceStudioVoices(targetUrl, targetKey);
+        if (voices && voices.length > 0) {
+          setVoiceStudioVoices(voices);
+        }
+      }
+    } catch (e) {
+      console.warn('VoiceStudio check failed:', e);
+      setVoiceStudioConnected(false);
+    } finally {
+      setIsCheckingVoiceStudio(false);
     }
-  }, [project.settings.globalVoiceId]);
+  }, [project.settings.voiceStudioUrl, project.settings.voiceStudioApiKey]);
+
+  useEffect(() => {
+    if ((project.settings.voiceEngine || 'voicestudio') === 'voicestudio') {
+      refreshVoiceStudioStatus();
+    }
+  }, [project.settings.voiceEngine, project.settings.voiceStudioUrl, refreshVoiceStudioStatus]);
+
+  const handleGenerateSinglePanelAudio = async (panel: Panel) => {
+    if (!panel.script?.trim()) {
+      toast.error('Masukkan script narasi terlebih dahulu.');
+      return;
+    }
+    setGeneratingAudioPanelId(panel.id);
+    try {
+      const engine = project.settings.voiceEngine || 'voicestudio';
+      let audioBase64 = '';
+      if (engine === 'voicestudio') {
+        audioBase64 = await generateVoiceStudioSpeech(panel.script, {
+          url: project.settings.voiceStudioUrl || DEFAULT_VOICESTUDIO_URL,
+          model: project.settings.voiceStudioModel || DEFAULT_VOICESTUDIO_MODEL,
+          voice: panel.voiceId || project.settings.globalVoiceId || 'default',
+          apiKey: project.settings.voiceStudioApiKey,
+          speed: project.settings.globalSpeed || 1.0,
+        });
+      } else if (engine === 'gemini') {
+        audioBase64 = await generateSpeech(panel.script, panel.voiceId || project.settings.globalVoiceId || 'Kore');
+      } else {
+        audioBase64 = await generateFreeSpeech(panel.script, project.settings.language);
+      }
+
+      if (audioBase64) {
+        setProject(prev => {
+          const updated = {
+            ...prev,
+            chapters: prev.chapters.map(c => 
+              c.id === currentChapter?.id 
+                ? { ...c, panels: c.panels.map(p => p.id === panel.id ? { ...p, audio: audioBase64, audioIsFallbackSilence: false } : p) }
+                : c
+            )
+          };
+          saveProjectToDB(updated);
+          return updated;
+        });
+        toast.success('Audio panel berhasil dibuat via VoiceStudio!');
+      }
+    } catch (err: any) {
+      console.warn('Failed generating panel audio with primary engine:', err);
+      try {
+        toast.info('Primary engine gagal, mencoba fallback ke Free TTS...');
+        const fallbackAudio = await generateFreeSpeech(panel.script, project.settings.language);
+        if (fallbackAudio) {
+          setProject(prev => {
+            const updated = {
+              ...prev,
+              chapters: prev.chapters.map(c => 
+                c.id === currentChapter?.id 
+                  ? { ...c, panels: c.panels.map(p => p.id === panel.id ? { ...p, audio: fallbackAudio, audioIsFallbackSilence: false } : p) }
+                  : c
+              )
+            };
+            saveProjectToDB(updated);
+            return updated;
+          });
+          toast.success('Audio digenerate menggunakan fallback Free TTS.');
+          return;
+        }
+      } catch (fbErr: any) {
+        console.error('Fallback also failed:', fbErr);
+      }
+      toast.error(`Gagal membuat audio: ${err.message || 'Error'}`);
+    } finally {
+      setGeneratingAudioPanelId(null);
+    }
+  };
+
+  const playPanelAudio = (panel: Panel) => {
+    if (!panel.audio) return;
+    try {
+      if (playingAudioPanelId === panel.id) {
+        setPlayingAudioPanelId(null);
+        return;
+      }
+      const audioExt = getAudioExtension(panel.audio);
+      const audio = new Audio(`data:audio/${audioExt};base64,${panel.audio}`);
+      setPlayingAudioPanelId(panel.id);
+      audio.onended = () => setPlayingAudioPanelId(null);
+      audio.onerror = () => setPlayingAudioPanelId(null);
+      audio.play().catch(() => setPlayingAudioPanelId(null));
+    } catch {
+      setPlayingAudioPanelId(null);
+    }
+  };
 
   const [selectedPanelIds, setSelectedPanelIds] = useState<Set<string>>(new Set());
 
@@ -1893,15 +2053,17 @@ export default function App() {
     toast.info(`Generating ${missingAudioPanels.length} missing audio tracks...`);
 
     let completedCount = 0;
-    const isGemini = project.settings.voiceEngine === 'gemini';
+    const engine = project.settings.voiceEngine || 'voicestudio';
+    const isGemini = engine === 'gemini';
+    const isVoiceStudio = engine === 'voicestudio';
     const newPanels = [...chapter.panels];
 
     const missingIndices = newPanels
       .map((p, idx) => ({ p, idx }))
       .filter(({ p }) => !p.audio || p.audioIsFallbackSilence);
 
-    // Conservative concurrency = 2 for Gemini TTS (respecting project-wide 3 RPM limit) and 1 for Free TTS
-    const concurrency = isGemini ? 2 : 1;
+    // Concurrency: 2 for VoiceStudio & Gemini TTS, 1 for Free TTS
+    const concurrency = engine === 'free' ? 1 : 2;
     for (let i = 0; i < missingIndices.length; i += concurrency) {
       const batch = missingIndices.slice(i, i + concurrency);
 
@@ -1923,9 +2085,19 @@ export default function App() {
 
         for (let attempt = 0; attempt < retries; attempt++) {
           try {
-            base64Audio = isGemini
-              ? await generateSpeech(panel.script, project.settings.globalVoiceId)
-              : await generateFreeSpeech(panel.script, project.settings.language);
+            if (isVoiceStudio) {
+              base64Audio = await generateVoiceStudioSpeech(panel.script, {
+                url: project.settings.voiceStudioUrl || DEFAULT_VOICESTUDIO_URL,
+                model: project.settings.voiceStudioModel || DEFAULT_VOICESTUDIO_MODEL,
+                voice: panel.voiceId || project.settings.globalVoiceId || 'default',
+                apiKey: project.settings.voiceStudioApiKey,
+                speed: project.settings.globalSpeed || 1.0,
+              });
+            } else if (isGemini) {
+              base64Audio = await generateSpeech(panel.script, panel.voiceId || project.settings.globalVoiceId || 'Kore');
+            } else {
+              base64Audio = await generateFreeSpeech(panel.script, project.settings.language);
+            }
             
             if (base64Audio) {
               success = true;
@@ -1935,7 +2107,7 @@ export default function App() {
             lastError = err;
             console.warn(`Panel ${panelIdx + 1} TTS attempt ${attempt + 1} failed:`, err);
             
-            if (isGemini) {
+            if (isVoiceStudio || isGemini) {
               try {
                 base64Audio = await generateFreeSpeech(panel.script, project.settings.language);
                 if (base64Audio) {
@@ -2557,9 +2729,20 @@ pause
             if (!base64Audio || isFallback) {
               try {
                 toast.info(`Generating audio for panel ${i + 1}...`);
-                base64Audio = project.settings.voiceEngine === 'gemini'
-                  ? await generateSpeech(panel.script, project.settings.globalVoiceId)
-                  : await generateFreeSpeech(panel.script, project.settings.language);
+                const engine = project.settings.voiceEngine || 'voicestudio';
+                if (engine === 'voicestudio') {
+                  base64Audio = await generateVoiceStudioSpeech(panel.script, {
+                    url: project.settings.voiceStudioUrl || DEFAULT_VOICESTUDIO_URL,
+                    model: project.settings.voiceStudioModel || DEFAULT_VOICESTUDIO_MODEL,
+                    voice: panel.voiceId || project.settings.globalVoiceId || 'default',
+                    apiKey: project.settings.voiceStudioApiKey,
+                    speed: project.settings.globalSpeed || 1.0,
+                  });
+                } else if (engine === 'gemini') {
+                  base64Audio = await generateSpeech(panel.script, panel.voiceId || project.settings.globalVoiceId || 'Kore');
+                } else {
+                  base64Audio = await generateFreeSpeech(panel.script, project.settings.language);
+                }
                 isFallback = false;
                 
                 // Cache generated audio in state & DB
@@ -2578,9 +2761,27 @@ pause
                 });
               } catch (genErr) {
                 console.warn(`Failed to generate real-time audio for panel ${i + 1}:`, genErr);
-                if (!base64Audio) {
-                  base64Audio = generateSilence(panel.duration || 2.0);
-                  isFallback = true;
+                try {
+                  base64Audio = await generateFreeSpeech(panel.script, project.settings.language);
+                  isFallback = false;
+                  const updatedPanel = { ...panel, audio: base64Audio, audioIsFallbackSilence: false };
+                  setProject(prev => {
+                    const newProj = {
+                      ...prev,
+                      chapters: prev.chapters.map(c => 
+                        c.id === currentChapter.id 
+                          ? { ...c, panels: c.panels.map(p => p.id === panel.id ? updatedPanel : p) }
+                          : c
+                      )
+                    };
+                    saveProjectToDB(newProj);
+                    return newProj;
+                  });
+                } catch {
+                  if (!base64Audio) {
+                    base64Audio = generateSilence(panel.duration || 2.0);
+                    isFallback = true;
+                  }
                 }
               }
             }
@@ -4130,7 +4331,47 @@ pause
                                     </Button>
                                   </div>
                                   <div className="flex items-center gap-1.5 text-[9px] font-mono text-foreground/30">
-                                    <Volume2 className="w-2.5 h-2.5" />
+                                    {panel.audio ? (
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          playPanelAudio(panel);
+                                        }}
+                                        className={`h-5 px-1.5 rounded-md text-[8px] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer ${
+                                          playingAudioPanelId === panel.id
+                                            ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/30'
+                                            : 'bg-emerald-600/10 hover:bg-emerald-600/20 text-emerald-400 border border-emerald-500/20'
+                                        }`}
+                                      >
+                                        <Volume2 className="w-2.5 h-2.5" />
+                                        <span>{playingAudioPanelId === panel.id ? 'Playing' : 'Play Audio'}</span>
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        disabled={generatingAudioPanelId === panel.id || !panel.script?.trim()}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleGenerateSinglePanelAudio(panel);
+                                        }}
+                                        className="h-5 px-1.5 bg-blue-600/10 hover:bg-blue-600/20 text-blue-400 border border-blue-500/20 rounded-md text-[8px] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer"
+                                      >
+                                        {generatingAudioPanelId === panel.id ? (
+                                          <>
+                                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                            <span>Gen...</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Volume2 className="w-2.5 h-2.5" />
+                                            <span>Gen Audio</span>
+                                          </>
+                                        )}
+                                      </Button>
+                                    )}
                                     <span>{(panel.script || '').length} CHARS</span>
                                   </div>
                                 </div>
@@ -4413,22 +4654,86 @@ pause
 
                         <div className="space-y-3">
                           <div className="flex items-center justify-between">
-                            <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-foreground/40">Narrator Voice</label>
-                            <div className="px-2 py-0.5 bg-blue-600/10 rounded text-[9px] font-mono text-blue-400 border border-blue-500/20">
-                              HD ENGINE
-                            </div>
+                            <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-foreground/40">Voice Synthesis Engine</label>
+                            <span className="text-[9px] font-mono text-blue-400 uppercase tracking-widest">
+                              {(project.settings.voiceEngine || 'voicestudio') === 'gemini' ? 'GEMINI AI' : ((project.settings.voiceEngine || 'voicestudio') === 'free' ? 'FREE TTS' : 'VOICESTUDIO')}
+                            </span>
                           </div>
                           <select 
-                            value={project.settings.globalVoiceId || 'Kore'}
-                            onChange={(e) => setProject(prev => ({ ...prev, settings: { ...prev.settings, globalVoiceId: e.target.value } }))}
-                            className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 text-foreground/80 transition-all appearance-none cursor-pointer"
+                            value={project.settings.voiceEngine || 'voicestudio'}
+                            onChange={(e) => {
+                              const newEngine = e.target.value as any;
+                              setProject(prev => ({ 
+                                ...prev, 
+                                settings: { 
+                                  ...prev.settings, 
+                                  voiceEngine: newEngine,
+                                  globalVoiceId: newEngine === 'gemini' ? 'Kore' : (newEngine === 'voicestudio' ? 'default' : '')
+                                } 
+                              }));
+                            }}
+                            className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 text-foreground/80 transition-all cursor-pointer"
                           >
-                            <option value="Kore">Kore (Female)</option>
-                            <option value="Puck">Puck (Male)</option>
-                            <option value="Charon">Charon (Male)</option>
-                            <option value="Fenrir">Fenrir (Male)</option>
-                            <option value="Zephyr">Zephyr (Female)</option>
+                            <option value="voicestudio">VoiceStudio (Local AI - Default)</option>
+                            <option value="gemini">Gemini AI Engine (Requires API Key)</option>
+                            <option value="free">Free Engine (Google/Edge TTS - Unlimited)</option>
                           </select>
+                        </div>
+
+                        {/* VoiceStudio Quick Status in Global Settings */}
+                        {(project.settings.voiceEngine || 'voicestudio') === 'voicestudio' && (
+                          <div className="flex items-center justify-between px-3 py-2 bg-blue-500/5 border border-blue-500/15 rounded-xl text-[10px]">
+                            <div className="flex items-center gap-2">
+                              <span className={`w-2 h-2 rounded-full ${voiceStudioConnected ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
+                              <span className="font-mono text-foreground/70">
+                                {voiceStudioConnected ? 'VoiceStudio Connected' : 'VoiceStudio (Port 3900)'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => refreshVoiceStudioStatus()}
+                              disabled={isCheckingVoiceStudio}
+                              className="text-blue-400 hover:text-blue-300 font-bold hover:underline"
+                            >
+                              {isCheckingVoiceStudio ? 'Checking...' : 'Check'}
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-foreground/40">Narrator Voice</label>
+                            <div className="px-2 py-0.5 bg-blue-600/10 rounded text-[9px] font-mono text-blue-400 border border-blue-500/20">
+                              {(project.settings.voiceEngine || 'voicestudio') === 'voicestudio' ? 'LOCAL AI' : ((project.settings.voiceEngine || 'voicestudio') === 'gemini' ? 'HD ENGINE' : 'FREE')}
+                            </div>
+                          </div>
+                          {project.settings.voiceEngine === 'gemini' ? (
+                            <select 
+                              value={project.settings.globalVoiceId || 'Kore'}
+                              onChange={(e) => setProject(prev => ({ ...prev, settings: { ...prev.settings, globalVoiceId: e.target.value } }))}
+                              className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 text-foreground/80 transition-all cursor-pointer"
+                            >
+                              <option value="Kore">Kore (Female)</option>
+                              <option value="Puck">Puck (Male)</option>
+                              <option value="Charon">Charon (Male)</option>
+                              <option value="Fenrir">Fenrir (Male)</option>
+                              <option value="Zephyr">Zephyr (Female)</option>
+                            </select>
+                          ) : project.settings.voiceEngine === 'free' ? (
+                            <div className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-medium text-foreground/60">
+                              Auto (Selected by Language)
+                            </div>
+                          ) : (
+                            <select 
+                              value={project.settings.globalVoiceId || 'default'}
+                              onChange={(e) => setProject(prev => ({ ...prev, settings: { ...prev.settings, globalVoiceId: e.target.value } }))}
+                              className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 text-foreground/80 transition-all cursor-pointer"
+                            >
+                              {voiceStudioVoices.map(v => (
+                                <option key={v.id} value={v.id}>{v.name}</option>
+                              ))}
+                            </select>
+                          )}
                         </div>
 
                         <div className="space-y-4">
@@ -5354,36 +5659,114 @@ pause
                 <div className="space-y-2">
                   <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-foreground/50">Voice Synthesis Engine</label>
                   <select 
-                    value={project.settings.voiceEngine || 'free'}
-                    onChange={(e) => setProject(prev => ({ 
-                      ...prev, 
-                      settings: { ...prev.settings, voiceEngine: e.target.value as any } 
-                    }))}
+                    value={project.settings.voiceEngine || 'voicestudio'}
+                    onChange={(e) => {
+                      const newEngine = e.target.value as any;
+                      setProject(prev => ({ 
+                        ...prev, 
+                        settings: { 
+                          ...prev.settings, 
+                          voiceEngine: newEngine,
+                          globalVoiceId: newEngine === 'gemini' ? 'Kore' : (newEngine === 'voicestudio' ? 'default' : '')
+                        } 
+                      }));
+                    }}
                     className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50 text-foreground/80 cursor-pointer"
                   >
-                    <option value="free">Free Engine (Google/Edge TTS - Unlimited)</option>
+                    <option value="voicestudio">VoiceStudio (Local AI - Default)</option>
                     <option value="gemini">Gemini AI Engine (Requires API Key)</option>
+                    <option value="free">Free Engine (Google/Edge TTS - Unlimited)</option>
                   </select>
                 </div>
 
                 <div className="space-y-2">
                   <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-foreground/50">Default Voice</label>
-                  <select 
-                    value={project.settings.globalVoiceId || 'Kore'}
-                    onChange={(e) => setProject(prev => ({ 
-                      ...prev, 
-                      settings: { ...prev.settings, globalVoiceId: e.target.value } 
-                    }))}
-                    className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50 text-foreground/80 cursor-pointer"
-                  >
-                    <option value="Kore">Kore (Standard Male)</option>
-                    <option value="Puck">Puck (Energetic Male)</option>
-                    <option value="Fenrir">Fenrir (Deep Voice)</option>
-                    <option value="Aoede">Aoede (Standard Female)</option>
-                    <option value="Charon">Charon (Whisper/Soft)</option>
-                  </select>
+                  {project.settings.voiceEngine === 'gemini' ? (
+                    <select 
+                      value={project.settings.globalVoiceId || 'Kore'}
+                      onChange={(e) => setProject(prev => ({ 
+                        ...prev, 
+                        settings: { ...prev.settings, globalVoiceId: e.target.value } 
+                      }))}
+                      className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50 text-foreground/80 cursor-pointer"
+                    >
+                      <option value="Kore">Kore (Standard Male)</option>
+                      <option value="Puck">Puck (Energetic Male)</option>
+                      <option value="Fenrir">Fenrir (Deep Voice)</option>
+                      <option value="Aoede">Aoede (Standard Female)</option>
+                      <option value="Charon">Charon (Whisper/Soft)</option>
+                    </select>
+                  ) : project.settings.voiceEngine === 'free' ? (
+                    <div className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-medium text-foreground/60">
+                      Auto (Selected based on Narration Language)
+                    </div>
+                  ) : (
+                    <select 
+                      value={project.settings.globalVoiceId || 'default'}
+                      onChange={(e) => setProject(prev => ({ 
+                        ...prev, 
+                        settings: { ...prev.settings, globalVoiceId: e.target.value } 
+                      }))}
+                      className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500/50 text-foreground/80 cursor-pointer"
+                    >
+                      {voiceStudioVoices.map(v => (
+                        <option key={v.id} value={v.id}>{v.name}</option>
+                      ))}
+                    </select>
+                  )}
                 </div>
               </div>
+
+              {/* VoiceStudio Connection & Engine Settings */}
+              {(project.settings.voiceEngine || 'voicestudio') === 'voicestudio' && (
+                <div className="p-4 rounded-xl bg-blue-500/5 border border-blue-500/15 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-blue-400">VoiceStudio Local AI Configuration</span>
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full ${voiceStudioConnected ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'}`} />
+                      <span className="text-[10px] font-mono text-foreground/70">
+                        {voiceStudioConnected === true ? 'Connected' : voiceStudioConnected === false ? 'Offline / Not detected' : 'Checking...'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => refreshVoiceStudioStatus()}
+                        disabled={isCheckingVoiceStudio}
+                        className="ml-2 text-[10px] px-2 py-1 bg-blue-500/20 hover:bg-blue-500/30 text-blue-400 rounded font-semibold transition-colors"
+                      >
+                        {isCheckingVoiceStudio ? 'Testing...' : 'Test Connection'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[9px] font-bold uppercase tracking-wider text-foreground/50">VoiceStudio Endpoint URL</label>
+                      <input 
+                        type="text"
+                        value={project.settings.voiceStudioUrl || DEFAULT_VOICESTUDIO_URL}
+                        onChange={(e) => setProject(prev => ({
+                          ...prev,
+                          settings: { ...prev.settings, voiceStudioUrl: e.target.value }
+                        }))}
+                        placeholder="http://localhost:3900"
+                        className="w-full mt-1 bg-background/50 border border-border/60 rounded-lg p-2.5 text-xs font-mono outline-none focus:ring-2 focus:ring-blue-500/50"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-bold uppercase tracking-wider text-foreground/50">Model Engine</label>
+                      <input 
+                        type="text"
+                        value={project.settings.voiceStudioModel || DEFAULT_VOICESTUDIO_MODEL}
+                        onChange={(e) => setProject(prev => ({
+                          ...prev,
+                          settings: { ...prev.settings, voiceStudioModel: e.target.value }
+                        }))}
+                        placeholder="omnivoice"
+                        className="w-full mt-1 bg-background/50 border border-border/60 rounded-lg p-2.5 text-xs font-mono outline-none focus:ring-2 focus:ring-blue-500/50"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Language & Script Length */}
               <div className="grid grid-cols-2 gap-4">

@@ -9,6 +9,7 @@ export default defineConfig(({mode}) => {
     plugins: [react(), tailwindcss()],
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
+      'process.env.VOICESTUDIO_URL': JSON.stringify(env.VOICESTUDIO_URL || 'http://localhost:3900'),
     },
     resolve: {
       alias: {
@@ -16,9 +17,14 @@ export default defineConfig(({mode}) => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modifyâfile watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
+      proxy: {
+        '/api/voicestudio': {
+          target: env.VOICESTUDIO_URL || 'http://127.0.0.1:3900',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/api\/voicestudio/, ''),
+        },
+      },
     },
   };
 });
