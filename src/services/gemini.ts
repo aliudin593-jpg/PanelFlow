@@ -372,3 +372,70 @@ export async function detectPanels(pageImageUrl: string) {
     }
   });
 }
+
+/**
+ * Panel detection that imitates the user's own past cuts (few-shot).
+ * `examples` are recent pages the user cut by hand, with their boxes
+ * normalised 0..1. Returns boxes normalised 0..1000 like detectPanels.
+ */
+export async function detectPanelsInMyStyle(
+  pageImageUrl: string,
+  examples: { imageUrl: string; boxes: { x: number; y: number; w: number; h: number }[] }[],
+  styleNotes: string = ''
+) {
+  const target = await downscaleForAI(pageImageUrl, 1024, 6000);
+  const exampleParts = (await Promise.all(examples.map(async (ex, i) => {
+    const img = await downscaleForAI(ex.imageUrl, 512, 3000);
+    const boxes = ex.boxes.map(b => ({
+      x: Math.round(b.x * 1000), y: Math.round(b.y * 1000),
+      width: Math.round(b.w * 1000), height: Math.round(b.h * 1000),
+    }));
+    return [
+      { text: `EXAMPLE ${i + 1}: this page was cut by the editor into these panels, in this order (normalised 0-1000):\n${JSON.stringify(boxes)}` },
+      { inlineData: { mimeType: 'image/jpeg', data: img.split(',')[1] } },
+    ];
+  }))).flat();
+
+  const prompt = `
+    You cut comic pages into panels for a narrated video, and you must imitate ONE specific human editor.
+    Study the examples: how tight or loose the editor crops, whether they keep speech bubbles,
+    whether they split or merge panels, what they skip (credits, watermarks, blank space), and their reading order.
+    ${styleNotes ? `Measured style of this editor:\n${styleNotes}` : ''}
+    Then cut the LAST page exactly the way this editor would.
+    Return a JSON array of { x, y, width, height } normalised 0-1000, in the editor's reading order.
+  `;
+
+  return withRetry(async () => {
+    const response = await getGenAI().models.generateContent({
+      model: "gemini-3-flash-preview",
+      contents: [{
+        role: 'user',
+        parts: [
+          { text: prompt },
+          ...exampleParts,
+          { text: 'PAGE TO CUT:' },
+          { inlineData: { mimeType: "image/jpeg", data: target.split(',')[1] } },
+        ],
+      }],
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              x: { type: Type.NUMBER }, y: { type: Type.NUMBER },
+              width: { type: Type.NUMBER }, height: { type: Type.NUMBER },
+            },
+            required: ["x", "y", "width", "height"],
+          },
+        },
+      },
+    });
+    try {
+      return JSON.parse(response.text || '[]') as { x: number; y: number; width: number; height: number }[];
+    } catch {
+      return [];
+    }
+  });
+}

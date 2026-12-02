@@ -2,7 +2,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
-import { Scissors, Check, X, Plus, ZoomIn, ZoomOut, Maximize, Move, ArrowsUpFromLine } from 'lucide-react';
+import { Scissors, Check, X, Plus, ZoomIn, ZoomOut, Maximize, Move, ArrowsUpFromLine, Wand2, Sparkles, Loader2 } from 'lucide-react';
+import type { SuggestionSource } from '../services/cutLearning';
 
 interface Rect {
   x: number;
@@ -16,11 +17,18 @@ interface ManualPanelSelectorProps {
   images: string[];
   initialPageIndex?: number;
   initialRects?: { pageIndex: number; rects: Rect[] }[];
-  onComplete: (rectsByPage: { pageIndex: number; rects: Rect[] }[]) => void;
+  onComplete: (
+    rectsByPage: { pageIndex: number; rects: Rect[] }[],
+    meta: { suggestions: Record<number, { source: SuggestionSource; rects: Rect[] }> }
+  ) => void;
   onCancel: () => void;
+  /** Pre-cut the page: 'local-style' = learned offline cutter, 'gemini-style' = AI with my examples */
+  onSuggest?: (pageIndex: number, source: 'local-style' | 'gemini-style') => Promise<Rect[]>;
 }
 
-export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel }: ManualPanelSelectorProps) {
+export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest }: ManualPanelSelectorProps) {
+  const [suggestions, setSuggestions] = useState<Record<number, { source: SuggestionSource; rects: Rect[] }>>({});
+  const [suggesting, setSuggesting] = useState<null | 'local-style' | 'gemini-style'>(null);
   const [currentPageIndex, setCurrentPageIndex] = useState(initialPageIndex);
   const [allRects, setAllRects] = useState<{ pageIndex: number; rects: Rect[] }[]>(initialRects);
   const [currentPageRects, setCurrentPageRects] = useState<Rect[]>([]);
@@ -57,7 +65,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
       setCurrentPageIndex(currentPageIndex + 1);
     } else {
       const finalRects = allRects.filter(r => r.pageIndex !== currentPageIndex);
-      onComplete([...finalRects, { pageIndex: currentPageIndex, rects: currentPageRects }]);
+      onComplete([...finalRects, { pageIndex: currentPageIndex, rects: currentPageRects }], { suggestions });
     }
   };
 
@@ -224,6 +232,35 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     setPan({ x: 0, y: 0 });
   };
 
+  const runSuggest = async (source: 'local-style' | 'gemini-style') => {
+    if (!onSuggest || suggesting) return;
+    setSuggesting(source);
+    try {
+      const rects = await onSuggest(currentPageIndex, source);
+      if (rects.length) {
+        // keep ids of existing panels that the suggestion overlaps most, so script/audio survive
+        const iou = (a: Rect, b: Rect) => {
+          const ix = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+          const iy = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+          const inter = ix * iy;
+          return inter / (a.width * a.height + b.width * b.height - inter || 1);
+        };
+        const free = currentPageRects.filter(r => r.id);
+        setCurrentPageRects(rects.map(r => {
+          let best = -1, bestIou = 0.5;
+          free.forEach((o, i) => { const v = iou(r, o); if (v > bestIou) { bestIou = v; best = i; } });
+          if (best < 0) return { ...r };
+          const id = free[best].id;
+          free.splice(best, 1);
+          return { ...r, id };
+        }));
+        setSuggestions(prev => ({ ...prev, [currentPageIndex]: { source, rects } }));
+      }
+    } finally {
+      setSuggesting(null);
+    }
+  };
+
   const removeRect = (index: number) => {
     setCurrentPageRects(currentPageRects.filter((_, i) => i !== index));
   };
@@ -358,6 +395,33 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
             <div className="px-2 text-[9px] font-mono font-bold text-blue-400/80 min-w-[40px] text-center">
               {Math.round(zoom * 100)}%
             </div>
+            {onSuggest && (
+              <>
+                <Separator orientation="vertical" className="h-4 bg-white/10 mx-0.5" />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!!suggesting}
+                  onClick={() => runSuggest('local-style')}
+                  title="Potong otomatis meniru gaya potong kamu (offline)"
+                  className="h-8 px-3 rounded-lg text-[9px] font-bold uppercase tracking-widest text-emerald-300/80 hover:bg-emerald-500/10 hover:text-emerald-200"
+                >
+                  {suggesting === 'local-style' ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5 mr-1.5" />}
+                  Gaya Saya
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!!suggesting}
+                  onClick={() => runSuggest('gemini-style')}
+                  title="Gemini memotong dengan contoh potongan kamu sebelumnya"
+                  className="h-8 px-3 rounded-lg text-[9px] font-bold uppercase tracking-widest text-violet-300/80 hover:bg-violet-500/10 hover:text-violet-200"
+                >
+                  {suggesting === 'gemini-style' ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 mr-1.5" />}
+                  AI + Contoh Saya
+                </Button>
+              </>
+            )}
           </div>
         </header>
       </div>

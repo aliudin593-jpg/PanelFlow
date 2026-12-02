@@ -1,20 +1,125 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# PanelFlow
 
-# Run and deploy your AI Studio app
+Ubah chapter komik jadi video naratif: **teks** (naskah dari Gemini) +
+**gambar** (panel komik yang dipotong-potong) + **audio** (suara dari Gemini TTS),
+digabung jadi satu video.
 
-This contains everything you need to run your app locally.
+PanelFlow jalan dalam dua bentuk dari kode yang sama:
 
-View your app in AI Studio: https://ai.studio/apps/8ecb3e4b-889e-4e88-8ea2-fdd96e49c025
+| | Website | Desktop (lokal) |
+|---|---|---|
+| Jalankan | `npm run dev` | `npm run desktop:dev` / installer `.exe` |
+| Simpan project | IndexedDB di browser | Folder `Documents/PanelFlow/project` |
+| Ekspor video | Rekam real-time di browser (WebM) | ffmpeg lokal, MP4 H.264, lebih cepat dari real-time |
+| Dataset potongan | IndexedDB | Folder `Documents/PanelFlow/cut-dataset` |
+| API key Gemini | Diketik tiap sesi | Disimpan terenkripsi (Windows) |
+| Import PDF | Ya | Ya, juga offline |
 
-## Run Locally
+Gemini (naskah, TTS, saran AI) tetap butuh internet. Memotong panel, pemotong
+"Gaya Saya", menyimpan project, dan merender video jalan tanpa internet.
 
-**Prerequisites:**  Node.js
+## Menjalankan
 
+Butuh [Node.js](https://nodejs.org) 20 ke atas.
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+```bash
+npm install
+```
+
+**Desktop (mode pengembangan):**
+
+```bash
+npm run desktop:dev
+```
+
+**Buat installer Windows** (jalankan di Windows):
+
+```bash
+npm run desktop:build
+```
+
+Hasilnya di folder `release/`: `PanelFlow-Setup-<versi>.exe` (installer) dan
+`PanelFlow-Portable-<versi>.exe` (langsung jalan tanpa install).
+
+**Website:**
+
+```bash
+npm run dev
+```
+
+API key Gemini: isi di kolom *Gemini API Key* di aplikasi, atau di file
+`.env.local` sebagai `GEMINI_API_KEY=...`. Dapatkan key di Google AI Studio.
+
+## Belajar gaya potong kamu
+
+Untuk awal kamu memotong panel secara manual. Setiap kali kamu menekan
+**Finish** di editor potong, PanelFlow menyimpan:
+
+- gambar halaman (sekali saja, berdasarkan hash),
+- kotak-kotak potonganmu dan urutannya (urutan baca),
+- kategori (Manga/Manhwa/Manhua), judul, chapter, nomor halaman,
+- potongan yang ada sebelum kamu edit (saran AI, saran "Gaya Saya", atau
+  potongan lama), plus berapa yang kamu pakai, geser, tambah, dan hapus.
+
+Dari data itu aplikasi belajar meniru caramu memotong:
+
+1. **Latih**: tombol otak (🧠) di header membuka *Belajar Gaya Potong*. Tekan
+   *Latih Sekarang*. Pelatihan juga jalan otomatis setiap ada 10 halaman baru.
+   Pelatih mencari pengaturan pemotong (batas gutter, ketebalan gutter minimum,
+   ukuran panel minimum) yang paling mirip dengan potonganmu, lalu mempelajari
+   seberapa longgar kamu memotong (margin tiap sisi) dan arah bacamu
+   (kanan-ke-kiri atau kiri-ke-kanan). Kalau satu kategori sudah punya 8
+   halaman atau lebih, kategori itu dapat gaya sendiri.
+2. **Pakai**:
+   - *Potong Gaya Saya* di halaman chapter: semua halaman dipotong otomatis
+     dengan gayamu, lalu editor terbuka supaya kamu tinggal membetulkan.
+   - Di editor potong, tombol *Gaya Saya* (offline) atau *AI + Contoh Saya*
+     (Gemini diberi contoh halaman yang sudah kamu potong) untuk halaman yang
+     sedang dibuka.
+3. **Makin pintar**: setiap koreksimu terhadap saran juga tersimpan, jadi
+   pelatihan berikutnya belajar dari kesalahannya. Angka *Saran tepat* di dialog
+   menunjukkan seberapa mirip saran dengan hasil akhirmu.
+
+Alat tambahan:
+
+```bash
+npm run cuts:analyze                       # ringkasan gaya potongmu
+npm run cuts:export-yolo -- --out ./yolo   # dataset YOLO untuk melatih detektor
+```
+
+Kalau dataset sudah besar (ratusan halaman), ekspor YOLO bisa dipakai untuk
+melatih model deteksi panel sendiri.
+
+Untuk Claude Code ada skill `learn-panel-cuts`
+(`.claude/skills/learn-panel-cuts/SKILL.md`): minta Claude "pelajari cara saya
+memotong panel" dan ia akan menganalisis dataset, mencari pola kesalahan, dan
+menyetel pemotong.
+
+## Struktur
+
+```
+electron/
+  main.cjs              proses utama desktop (jendela, IPC, dialog)
+  preload.cjs           API window.panelflow untuk React
+  lib/projectStore.cjs  simpan/muat project ke folder (gambar jadi file)
+  lib/cutDataset.cjs    dataset potongan, statistik, ekspor YOLO
+  lib/videoRender.cjs   render MP4 dengan ffmpeg (transisi, narasi, musik)
+src/
+  services/cutLearning.ts   rekam potongan, pemotong XY-cut, pelatih gaya
+  services/frameRenderer.ts frame video per panel (latar blur + subtitle)
+  services/desktop.ts       akses aman ke API desktop (null di website)
+  services/gemini.ts        naskah, TTS, deteksi panel, deteksi "gaya saya"
+scripts/
+  cut-style/            analyze & export-yolo
+  test-video-render.mjs uji pipeline video
+tests/
+  cut-learning.selftest.html  uji pelatih gaya potong
+```
+
+## Uji
+
+```bash
+npm run lint          # cek TypeScript
+npm run test:video    # render MP4 kecil dengan ffmpeg
+npx vite --port 5199  # lalu buka /tests/cut-learning.selftest.html -> RESULT PASS
+```

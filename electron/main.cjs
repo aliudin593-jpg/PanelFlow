@@ -1,0 +1,184 @@
+// PanelFlow desktop (Electron) main process.
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const projectStore = require('./lib/projectStore.cjs');
+const cutDataset = require('./lib/cutDataset.cjs');
+const { renderVideo } = require('./lib/videoRender.cjs');
+
+const isDev = !app.isPackaged && !!process.env.VITE_DEV_SERVER_URL;
+
+// ---------- paths & settings ----------
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+
+function readSettings() {
+  try { return JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
+}
+function writeSettings(s) {
+  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
+  fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2));
+}
+
+function paths() {
+  const s = readSettings();
+  const dataDir = s.dataDir || path.join(app.getPath('documents'), 'PanelFlow');
+  return {
+    dataDir,
+    projectDir: path.join(dataDir, 'project'),
+    datasetDir: path.join(dataDir, 'cut-dataset'),
+    exportsDir: path.join(dataDir, 'exports'),
+  };
+}
+
+function ffmpegPath() {
+  // ffmpeg-static lives inside app.asar when packaged; the binary is unpacked next to it
+  return require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+}
+
+// ---------- window ----------
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 700,
+    backgroundColor: '#0b0c10',
+    title: 'PanelFlow',
+    icon: path.join(__dirname, 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.setMenuBarVisibility(false);
+  // open external links in the real browser, never inside the app
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  if (isDev) win.loadURL(process.env.VITE_DEV_SERVER_URL);
+  else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  return win;
+}
+
+// ---------- IPC ----------
+function registerIpc() {
+  ipcMain.handle('paths:get', () => paths());
+  ipcMain.handle('paths:open', (_e, which) => {
+    const p = paths()[which] || paths().dataDir;
+    fs.mkdirSync(p, { recursive: true });
+    return shell.openPath(p);
+  });
+  ipcMain.handle('paths:chooseDataDir', async () => {
+    const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], title: 'Pilih folder data PanelFlow' });
+    if (r.canceled || !r.filePaths[0]) return null;
+    writeSettings({ ...readSettings(), dataDir: r.filePaths[0] });
+    return paths();
+  });
+
+  // settings (API key is encrypted with the OS keychain when available)
+  ipcMain.handle('settings:get', () => {
+    const s = readSettings();
+    let apiKey = '';
+    if (s.apiKeyEnc && safeStorage.isEncryptionAvailable()) {
+      try { apiKey = safeStorage.decryptString(Buffer.from(s.apiKeyEnc, 'base64')); } catch {}
+    } else if (s.apiKey) apiKey = s.apiKey;
+    return { apiKey, dataDir: paths().dataDir };
+  });
+  ipcMain.handle('settings:setApiKey', (_e, key) => {
+    const s = readSettings();
+    delete s.apiKey; delete s.apiKeyEnc;
+    if (key) {
+      if (safeStorage.isEncryptionAvailable()) s.apiKeyEnc = safeStorage.encryptString(key).toString('base64');
+      else s.apiKey = key;
+    }
+    writeSettings(s);
+    return true;
+  });
+
+  // project
+  ipcMain.handle('project:load', () => projectStore.loadProject(paths().projectDir));
+  ipcMain.handle('project:save', (_e, project) => projectStore.saveProject(paths().projectDir, project));
+
+  // cut dataset (learning my cutting style)
+  ipcMain.handle('cuts:record', (_e, records) => cutDataset.appendCutRecords(paths().datasetDir, records));
+  ipcMain.handle('cuts:list', () => cutDataset.readCutRecords(paths().datasetDir));
+  ipcMain.handle('cuts:stats', () => cutDataset.computeStats(cutDataset.readCutRecords(paths().datasetDir)));
+  ipcMain.handle('cuts:pageImage', (_e, file) => {
+    const dir = paths().datasetDir;
+    const abs = path.resolve(dir, file);
+    if (!abs.startsWith(path.resolve(dir) + path.sep) || !fs.existsSync(abs)) return null;
+    const ext = path.extname(abs).slice(1).toLowerCase();
+    const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+    return `data:${mime};base64,${fs.readFileSync(abs).toString('base64')}`;
+  });
+  ipcMain.handle('cuts:getProfile', () => cutDataset.readProfile(paths().datasetDir));
+  ipcMain.handle('cuts:saveProfile', (_e, profile) => cutDataset.writeProfile(paths().datasetDir, profile));
+  ipcMain.handle('cuts:exportYolo', async () => {
+    const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], title: 'Pilih folder untuk dataset YOLO' });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const out = path.join(r.filePaths[0], `panelflow-yolo-${Date.now()}`);
+    const count = cutDataset.exportYolo(paths().datasetDir, out);
+    shell.openPath(out);
+    return { out, count };
+  });
+
+  // video export via local ffmpeg
+  ipcMain.handle('video:render', async (event, job) => {
+    const defaultDir = paths().exportsDir;
+    fs.mkdirSync(defaultDir, { recursive: true });
+    const save = await dialog.showSaveDialog({
+      title: 'Simpan video',
+      defaultPath: path.join(defaultDir, `${(job.name || 'panelflow').replace(/[^\w\- ]+/g, '_')}.mp4`),
+      filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
+    });
+    if (save.canceled || !save.filePath) return null;
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'panelflow-'));
+    try {
+      const segments = job.segments.map((seg, i) => {
+        const framePath = path.join(tmp, `frame-${i}.png`);
+        fs.writeFileSync(framePath, Buffer.from(seg.frame));
+        let audioPath = null;
+        if (seg.audio) {
+          audioPath = path.join(tmp, `audio-${i}.wav`);
+          fs.writeFileSync(audioPath, Buffer.from(seg.audio));
+        }
+        return { framePath, audioPath, audioDuration: seg.audioDuration, minDuration: seg.minDuration };
+      });
+      let musicPath;
+      if (job.music) {
+        musicPath = path.join(tmp, 'music');
+        fs.writeFileSync(musicPath, Buffer.from(job.music));
+      }
+      const result = await renderVideo({
+        ffmpegPath: ffmpegPath(),
+        outPath: save.filePath,
+        width: job.width,
+        height: job.height,
+        fps: job.fps || 30,
+        speed: job.speed || 1,
+        quality: job.quality,
+        transition: job.transition ?? 0.5,
+        segments,
+        musicPath,
+        musicVolume: job.musicVolume,
+      }, (p) => event.sender.send('video:progress', p));
+      shell.showItemInFolder(save.filePath);
+      return result;
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+}
+
+app.whenReady().then(() => {
+  registerIpc();
+  createWindow();
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

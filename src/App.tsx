@@ -41,7 +41,10 @@ import {
   Smartphone,
   Video,
   FolderDown,
-  FolderUp
+  FolderUp,
+  Brain,
+  Wand2,
+  FolderOpen
 } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
 import { toast, Toaster } from 'sonner';
@@ -67,7 +70,20 @@ import {
 
 import { Project, Panel, ComicChapter, Title, Category } from './types';
 import { fileToBase64, cropImage } from './services/imageProcessing';
-import { detectPanels, generatePanelScripts, generateSpeech, generateSocialMetadata } from './services/gemini';
+import { detectPanels, detectPanelsInMyStyle, generatePanelScripts, generateSpeech, generateSocialMetadata, setCustomGeminiApiKey } from './services/gemini';
+import { desktop } from './services/desktop';
+import { renderPanelFrame } from './services/frameRenderer';
+import {
+  recordPageCuts,
+  suggestCutsLocal,
+  getFewShotExamples,
+  getStyleProfile,
+  trainCutStyle,
+  datasetSummary,
+  type SuggestionSource,
+  type Rect1000,
+  type StyleProfile,
+} from './services/cutLearning';
 import { saveProjectToDB, loadProjectFromDB, exportProjectAsZip, importProjectFromZip } from './services/storage';
 
 import {
@@ -167,9 +183,31 @@ export default function App() {
         }
       } catch (e) {
         console.error('Failed to load draft', e);
+      } finally {
+        draftLoadedRef.current = true;
       }
     })();
   }, []);
+
+  // Desktop app: restore the saved Gemini key and autosave the project to disk
+  const draftLoadedRef = useRef(false);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  useEffect(() => {
+    if (!desktop) return;
+    desktop.getSettings().then(s => {
+      if (s.apiKey) {
+        setApiKeyInput(s.apiKey);
+        setCustomGeminiApiKey(s.apiKey);
+      }
+    }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (!desktop || !draftLoadedRef.current) return;
+    const t = setTimeout(() => {
+      saveProjectToDB(project).catch(e => console.error('Autosave failed', e));
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [project]);
 
   const saveDraft = async () => {
     try {
@@ -250,7 +288,7 @@ export default function App() {
   const isPlayingRef = useRef(false);
   const [isExtendDialogOpen, setIsExtendDialogOpen] = useState(false);
   const [editingPanelId, setEditingPanelId] = useState<string | null>(null);
-  const [manualSelectionData, setManualSelectionData] = useState<{ chapterId: string; pageUrls: string[]; initialPageIndex: number; appendMode?: boolean; singlePanelMode?: boolean; initialRects?: {pageIndex: number, rects: any[]}[] } | null>(null);
+  const [manualSelectionData, setManualSelectionData] = useState<{ chapterId: string; pageUrls: string[]; initialPageIndex: number; appendMode?: boolean; singlePanelMode?: boolean; initialRects?: {pageIndex: number, rects: any[]}[]; styleSuggestions?: Record<number, { source: SuggestionSource; rects: Rect1000[] }> } | null>(null);
   const [isManualSelectorOpen, setIsManualSelectorOpen] = useState(false);
   const [isAddTitleDialogOpen, setIsAddTitleDialogOpen] = useState(false);
   const [isRenameChapterDialogOpen, setIsRenameChapterDialogOpen] = useState(false);
@@ -265,6 +303,105 @@ export default function App() {
   const [newTitleName, setNewTitleName] = useState('');
   const [autoDetectEnabled, setAutoDetectEnabled] = useState(true);
   const [exportProgress, setExportProgress] = useState(0);
+
+  // "Belajar Gaya Potong" (learn my cutting style) dialog
+  const [isLearnOpen, setIsLearnOpen] = useState(false);
+  const [learnSummary, setLearnSummary] = useState<Awaited<ReturnType<typeof datasetSummary>> | null>(null);
+  const [learnProfile, setLearnProfile] = useState<StyleProfile | null>(null);
+  const [learnStatus, setLearnStatus] = useState<string | null>(null);
+  const refreshLearn = async () => {
+    const [sum, prof] = await Promise.all([datasetSummary(), getStyleProfile()]);
+    setLearnSummary(sum);
+    setLearnProfile(prof);
+  };
+  const openLearn = () => { setIsLearnOpen(true); refreshLearn().catch(e => toast.error(String(e?.message || e))); };
+  const runTraining = async () => {
+    try {
+      setLearnStatus('Memulai...');
+      const prof = await trainCutStyle((msg) => setLearnStatus(msg));
+      setLearnProfile(prof);
+      toast.success(`Gaya potong dipelajari: kemiripan ${(prof.score * 100).toFixed(0)}%`);
+      await refreshLearn();
+    } catch (e: any) {
+      toast.error(e?.message || String(e));
+    } finally {
+      setLearnStatus(null);
+    }
+  };
+
+  const chapterMeta = (chapterId: string) => {
+    const chapter = project.chapters.find(c => c.id === chapterId);
+    const title = chapter ? project.titles.find(t => t.id === chapter.titleId) : undefined;
+    const category = title ? project.categories.find(c => c.id === title.categoryId) : undefined;
+    return { chapter, titleName: title?.name, category: category?.name as string | undefined };
+  };
+
+  // Cut every page the way Dicky cuts (learned profile), then open the editor
+  // so he only fixes mistakes. His fixes are recorded as new training data.
+  const cutChapterInMyStyle = async (chapter: ComicChapter) => {
+    setIsProcessing(true);
+    try {
+      const { category } = chapterMeta(chapter.id);
+      const profile = await getStyleProfile();
+      if (!profile) toast.info('Belum ada gaya yang dilatih, memakai pengaturan bawaan. Buka "Belajar Gaya Potong" untuk melatih.');
+      const iou = (a: Rect1000, b: Rect1000) => {
+        const ix = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+        const iy = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+        return (ix * iy) / (a.width * a.height + b.width * b.height - ix * iy || 1);
+      };
+      const initialRects: { pageIndex: number; rects: Rect1000[] }[] = [];
+      const styleSuggestions: Record<number, { source: SuggestionSource; rects: Rect1000[] }> = {};
+      for (let pageIndex = 0; pageIndex < chapter.pages.length; pageIndex++) {
+        const pageUrl = chapter.pages[pageIndex];
+        const rects = await suggestCutsLocal(pageUrl, category);
+        styleSuggestions[pageIndex] = { source: 'local-style', rects };
+        // keep ids of existing panels so their script/audio survive
+        const existing = chapter.panels.filter(p => p.fullPageUrl === pageUrl).map(p => ({ ...p.rect, id: p.id }));
+        initialRects.push({
+          pageIndex,
+          rects: rects.map(r => {
+            let best = -1, bestIou = 0.5;
+            existing.forEach((o, i) => { const v = iou(r, o); if (v > bestIou) { bestIou = v; best = i; } });
+            if (best < 0) return { ...r };
+            const id = existing[best].id;
+            existing.splice(best, 1);
+            return { ...r, id };
+          })
+        });
+      }
+      setManualSelectionData({ chapterId: chapter.id, pageUrls: chapter.pages, initialPageIndex: 0, initialRects, styleSuggestions });
+      setIsManualSelectorOpen(true);
+      toast.success('Potongan gaya kamu siap. Periksa dan perbaiki, lalu Finish.');
+    } catch (e: any) {
+      toast.error('Gagal memotong otomatis: ' + (e?.message || e));
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Called by the manual editor's "Gaya Saya" / "AI + Contoh Saya" buttons
+  const suggestCutsForPage = async (pageIndex: number, source: 'local-style' | 'gemini-style') => {
+    if (!manualSelectionData) return [];
+    const pageUrl = manualSelectionData.pageUrls[pageIndex];
+    const { category } = chapterMeta(manualSelectionData.chapterId);
+    try {
+      if (source === 'local-style') {
+        const rects = await suggestCutsLocal(pageUrl, category);
+        if (!rects.length) toast.info('Tidak menemukan panel di halaman ini.');
+        return rects;
+      }
+      const examples = await getFewShotExamples(category, 3);
+      if (!examples.length) toast.info('Belum ada contoh potongan kamu, AI memotong tanpa contoh.');
+      const profile = await getStyleProfile();
+      const p = profile && ((category && profile.params[category]) || profile.params['*']);
+      const notes = p ? `Reading direction: ${p.readingDirection}. Typical extra margin around panel art (fraction of page width): top ${p.pad.top.toFixed(3)}, right ${p.pad.right.toFixed(3)}, bottom ${p.pad.bottom.toFixed(3)}, left ${p.pad.left.toFixed(3)}. Ignores pieces shorter than ${(p.minPanel * 100).toFixed(0)}% of page width.` : '';
+      const rects = examples.length ? await detectPanelsInMyStyle(pageUrl, examples, notes) : await detectPanels(pageUrl);
+      return rects.map((r: Rect1000) => ({ x: r.x, y: r.y, width: r.width, height: r.height }));
+    } catch (e: any) {
+      toast.error('Saran potongan gagal: ' + (e?.message || e));
+      return [];
+    }
+  };
 
   const processChapter = async (chapter: ComicChapter, mode: 'auto' | 'manual') => {
     if (mode === 'manual') {
@@ -622,7 +759,10 @@ export default function App() {
     });
   };
 
-  const handleManualSelectionComplete = async (rectsByPage: { pageIndex: number; rects: { x: number; y: number; width: number; height: number, id?: string }[] }[]) => {
+  const handleManualSelectionComplete = async (
+    rectsByPage: { pageIndex: number; rects: { x: number; y: number; width: number; height: number, id?: string }[] }[],
+    meta?: { suggestions: Record<number, { source: SuggestionSource; rects: Rect1000[] }> }
+  ) => {
     if (!manualSelectionData) return;
     setIsProcessing(true);
     try {
@@ -678,12 +818,9 @@ export default function App() {
         }
       }
 
-      // Existing chapter update
-      setProject(prev => ({
-        ...prev,
-        chapters: prev.chapters.map(c => {
-          if (c.id === manualSelectionData.chapterId) {
-            let updatedPanels;
+      // Work out the chapter's new panel list from the current snapshot
+      const computeUpdatedPanels = (c: ComicChapter) => {
+            let updatedPanels: Panel[];
             if (manualSelectionData.appendMode) {
                 // Keep all old panels strictly, just append new ones. 
                 // Any newly drawn rects (lacking IDs) get added.
@@ -704,11 +841,50 @@ export default function App() {
                 updatedPanels = newPanelsList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
                 updatedPanels = updatedPanels.map((p, i) => ({...p, order: i}));
             }
-            return { ...c, panels: updatedPanels };
-          }
-          return c;
-        })
+            return updatedPanels;
+      };
+
+      const finalPanels = existingChapter ? computeUpdatedPanels(existingChapter) : newPanelsList;
+      setProject(prev => ({
+        ...prev,
+        chapters: prev.chapters.map(c => c.id === manualSelectionData.chapterId ? { ...c, panels: finalPanels } : c)
       }));
+
+      // Record how Dicky cut each page he touched -> training data for "learn my cutting style"
+      try {
+        const { titleName, category, chapter } = chapterMeta(manualSelectionData.chapterId);
+        const touchedPages = [...new Set(rectsByPage.map(r => r.pageIndex))];
+        const pages = touchedPages.map(pageIndex => {
+          const pageUrl = manualSelectionData.pageUrls[pageIndex];
+          const before = (existingChapter?.panels || []).filter(p => p.fullPageUrl === pageUrl).sort((a, b) => a.order - b.order);
+          return {
+            pageIndex,
+            pageUrl,
+            finalRects: finalPanels.filter(p => p.fullPageUrl === pageUrl).sort((a, b) => a.order - b.order).map(p => p.rect),
+            beforeRects: before.map(p => p.rect),
+            suggestion: meta?.suggestions[pageIndex] || manualSelectionData.styleSuggestions?.[pageIndex] || null,
+          };
+        }).filter(pg => pg.finalRects.length || pg.beforeRects.length || pg.suggestion);
+        if (pages.length) {
+          recordPageCuts({
+            pages,
+            mode: manualSelectionData.appendMode ? 'append' : manualSelectionData.singlePanelMode ? 'single' : 'full',
+            category,
+            titleName,
+            chapterName: chapter?.name,
+            chapterId: manualSelectionData.chapterId,
+          }).then(async () => {
+            // retrain quietly once enough new pages have been cut since the last training
+            const [sum, prof] = await Promise.all([datasetSummary(), getStyleProfile()]);
+            if (sum.pages >= 5 && (!prof || sum.pages - prof.pagesUsed >= 10)) {
+              const p = await trainCutStyle();
+              toast.success(`Gaya potong kamu diperbarui (${p.pagesUsed} halaman, kemiripan ${Math.round(p.score * 100)}%)`);
+            }
+          }).catch(e => console.error('Failed to record cuts', e));
+        }
+      } catch (e) {
+        console.error('Failed to record cuts', e);
+      }
       
       if (manualSelectionData.appendMode) {
           toast.success(`Added new panels manually!`);
@@ -856,11 +1032,73 @@ export default function App() {
     }
   };
 
+  // Desktop app: still frames + narration are rendered to MP4 by a local ffmpeg
+  // (faster than real time, no browser recording, always MP4/H.264).
+  const handleExportVideoDesktop = async () => {
+    if (!desktop || !currentChapter) return;
+    setIsProcessing(true);
+    setExportProgress(1);
+    const stopProgress = desktop.onVideoProgress(p => setExportProgress(50 + Math.round(p * 50)));
+    try {
+      const isVertical = project.settings.videoFormat === 'vertical';
+      const res = project.settings.exportResolution || '1080p';
+      const [w, h] = res === '720p' ? [1280, 720] : res === '4K' ? [3840, 2160] : [1920, 1080];
+      const width = isVertical ? h : w, height = isVertical ? w : h;
+      const audioCtx = new AudioContext();
+      const panels = [...currentChapter.panels].sort((a, b) => a.order - b.order);
+      const segments: { frame: ArrayBuffer; audio?: ArrayBuffer; audioDuration?: number | null; minDuration?: number }[] = [];
+      toast.info('Membuat narasi dan frame...');
+      for (let i = 0; i < panels.length; i++) {
+        const panel = panels[i];
+        let audio: ArrayBuffer | undefined, audioDuration: number | null = null;
+        if (panel.script?.trim()) {
+          try {
+            const b64 = await generateSpeech(panel.script, project.settings.globalVoiceId || undefined);
+            const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+            audio = bytes.buffer;
+            audioDuration = (await audioCtx.decodeAudioData(bytes.buffer.slice(0))).duration;
+          } catch (e: any) {
+            if (e?.message?.includes('429') || e?.message?.includes('RESOURCE_EXHAUSTED')) throw new Error('Kuota API Gemini habis. Tunggu beberapa menit lalu coba lagi.');
+            console.error('TTS failed for panel', panel.id, e);
+          }
+        }
+        const frame = await renderPanelFrame(panel.imageUrl, { width, height, subtitle: panel.script });
+        segments.push({ frame, audio, audioDuration, minDuration: panel.duration || 2 });
+        setExportProgress(Math.round(((i + 1) / panels.length) * 50));
+      }
+      await audioCtx.close();
+      let music: ArrayBuffer | undefined;
+      if (project.settings.musicUrl) {
+        try { music = await fetch(project.settings.musicUrl).then(r => r.arrayBuffer()); } catch (e) { console.error('Music load failed', e); }
+      }
+      const result = await desktop.renderVideo({
+        name: `${project.name}_${currentChapter.name}`,
+        width, height, fps: 30,
+        speed: project.settings.globalSpeed || 1,
+        quality: project.settings.exportQuality,
+        music, musicVolume: project.settings.musicVolume,
+        segments,
+      });
+      if (result) {
+        toast.success(`Video tersimpan (${Math.round(result.duration)} detik)`);
+        confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 }, colors: ['#3b82f6', '#ffffff', '#60a5fa'] });
+      }
+    } catch (error: any) {
+      console.error('Desktop export error:', error);
+      toast.error('Gagal ekspor video: ' + (error?.message || error));
+    } finally {
+      stopProgress();
+      setIsProcessing(false);
+      setExportProgress(0);
+    }
+  };
+
   const handleExportVideo = async () => {
     if (!currentChapter || currentChapter.panels.length === 0) {
       toast.error("No panels to export. Please add some panels first.");
       return;
     }
+    if (desktop) return handleExportVideoDesktop();
     
     setIsProcessing(true);
     setExportProgress(0);
@@ -1474,6 +1712,15 @@ export default function App() {
                 >
                   <FolderDown className="w-5 h-5" />
                 </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  title="Belajar Gaya Potong"
+                  className="text-foreground/40 hover:text-emerald-400 hover:bg-emerald-400/10 rounded-full"
+                  onClick={openLearn}
+                >
+                  <Brain className="w-5 h-5" />
+                </Button>
                 <Button variant="ghost" size="icon" className="text-foreground/40 hover:text-foreground hover:bg-foreground/5 rounded-full">
                   <Settings className="w-5 h-5" />
                 </Button>
@@ -2082,6 +2329,16 @@ export default function App() {
                               </Button>
                               <Button 
                                 variant="ghost" 
+                                disabled={isProcessing}
+                                onClick={() => cutChapterInMyStyle(currentChapter)}
+                                title="Potong semua halaman meniru gaya potong kamu, lalu periksa hasilnya"
+                                className="text-emerald-300 hover:text-emerald-200 hover:bg-emerald-400/10 h-8 lg:h-9 font-bold text-[9px] lg:text-[10px] uppercase tracking-widest flex border border-transparent hover:border-emerald-500/20"
+                              >
+                                <Wand2 className="w-3.5 h-3.5 mr-2" />
+                                Potong Gaya Saya
+                              </Button>
+                              <Button 
+                                variant="ghost" 
                                 onClick={() => {
                                   setManualSelectionData({
                                     chapterId: currentChapter.id,
@@ -2649,7 +2906,8 @@ export default function App() {
                                 input.onchange = async (e) => {
                                   const file = (e.target as HTMLInputElement).files?.[0];
                                   if (file) {
-                                    const url = URL.createObjectURL(file);
+                                    // data: URL so the soundtrack is saved with the project
+                                    const url = await fileToBase64(file);
                                     setProject(prev => ({
                                       ...prev,
                                       settings: { ...prev.settings, musicUrl: url }
@@ -2774,8 +3032,11 @@ export default function App() {
                             type="password"
                             placeholder="Enter your Gemini API Key"
                             className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-mono outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 text-foreground/80 transition-all placeholder:text-foreground/20"
+                            value={apiKeyInput}
                             onChange={(e) => {
-                              import('./services/gemini').then(m => m.setCustomGeminiApiKey(e.target.value));
+                              setApiKeyInput(e.target.value);
+                              setCustomGeminiApiKey(e.target.value);
+                              desktop?.setApiKey(e.target.value);
                               if (e.target.value) {
                                 toast.success('Custom API Key set', { id: 'api-key-toast', duration: 2000 });
                               }
@@ -3117,6 +3378,51 @@ export default function App() {
           </DialogContent>
         </Dialog>
 
+        <Dialog open={isLearnOpen} onOpenChange={setIsLearnOpen}>
+          <DialogContent className="bg-background border-border text-foreground max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="text-foreground flex items-center gap-2"><Brain className="w-5 h-5 text-emerald-400" /> Belajar Gaya Potong</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4 text-sm">
+              <p className="text-foreground/60 text-xs leading-relaxed">
+                Setiap kali kamu selesai memotong panel secara manual, halaman dan kotak potonganmu disimpan.
+                Tombol Latih membuat pemotong otomatis meniru cara kamu memotong. Tombol "Potong Gaya Saya" dan "Gaya Saya" di editor memakai hasilnya.
+              </p>
+              {learnSummary ? (
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-xl border border-border/50 p-3"><div className="text-[10px] uppercase tracking-widest text-foreground/40">Halaman</div><div className="text-xl font-bold">{learnSummary.pages}</div></div>
+                  <div className="rounded-xl border border-border/50 p-3"><div className="text-[10px] uppercase tracking-widest text-foreground/40">Panel</div><div className="text-xl font-bold">{learnSummary.panels}</div></div>
+                  <div className="rounded-xl border border-border/50 p-3"><div className="text-[10px] uppercase tracking-widest text-foreground/40">Saran tepat</div><div className="text-xl font-bold">{learnSummary.suggestionAccuracy == null ? '–' : `${Math.round(learnSummary.suggestionAccuracy * 100)}%`}</div></div>
+                </div>
+              ) : <div className="text-foreground/40 text-xs">Memuat...</div>}
+              {learnSummary && Object.keys(learnSummary.byCategory).length > 0 && (
+                <div className="text-xs text-foreground/60">Per kategori: {Object.entries(learnSummary.byCategory).map(([k, v]) => `${k} ${v}`).join(' · ')}</div>
+              )}
+              <div className="rounded-xl border border-border/50 p-3 text-xs space-y-1">
+                {learnProfile ? (
+                  <>
+                    <div>Terakhir dilatih: {new Date(learnProfile.trainedAt).toLocaleString()} ({learnProfile.pagesUsed} halaman)</div>
+                    <div>Kemiripan dengan potonganmu: <b>{Math.round(learnProfile.score * 100)}%</b> (sebelum belajar {Math.round(learnProfile.baselineScore * 100)}%)</div>
+                    <div className="text-foreground/50">Gaya khusus per kategori: {Object.keys(learnProfile.params).filter(k => k !== '*').join(', ') || 'belum (butuh minimal 8 halaman per kategori)'}</div>
+                  </>
+                ) : <div className="text-foreground/50">Belum pernah dilatih.</div>}
+              </div>
+              {learnStatus && <div className="text-xs text-emerald-400 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{learnStatus}</div>}
+            </div>
+            <DialogFooter className="gap-2 sm:gap-2 flex-wrap">
+              {desktop && (
+                <>
+                  <Button variant="outline" onClick={() => desktop!.openFolder('datasetDir')}><FolderOpen className="w-4 h-4 mr-2" />Folder Dataset</Button>
+                  <Button variant="outline" onClick={async () => { const r = await desktop!.exportYolo(); if (r) toast.success(`${r.count} halaman diekspor ke format YOLO`); }}>Ekspor YOLO</Button>
+                </>
+              )}
+              <Button disabled={!!learnStatus || !learnSummary?.pages} onClick={runTraining} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+                <Brain className="w-4 h-4 mr-2" />Latih Sekarang
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         <Dialog open={isManualSelectorOpen} onOpenChange={setIsManualSelectorOpen}>
           <DialogContent className="bg-background border-none text-foreground max-w-none sm:max-w-none w-screen h-screen flex flex-col p-0 rounded-none overflow-hidden fixed inset-0 translate-x-0 translate-y-0 left-0 top-0">
             {manualSelectionData && (
@@ -3124,6 +3430,7 @@ export default function App() {
                 images={manualSelectionData.pageUrls}
                 initialPageIndex={manualSelectionData.initialPageIndex}
                 initialRects={manualSelectionData.initialRects}
+                onSuggest={suggestCutsForPage}
                 onComplete={handleManualSelectionComplete}
                 onCancel={() => {
                   setIsManualSelectorOpen(false);
