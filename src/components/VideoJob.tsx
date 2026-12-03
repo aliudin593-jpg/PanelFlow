@@ -16,6 +16,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
   const [missing, setMissing] = useState<number | null>(null);
   const [scripts, setScripts] = useState<Script[]>([]);
   const [tab, setTab] = useState(0);
+  const [zoom, setZoom] = useState<string | null>(null);
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({});
   const kindRef = useRef<string>('full');
   const jobRef = useRef<{ chapters: string[]; merge: boolean; outName?: string } | null>(null);
@@ -87,27 +88,28 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
           <div className="flex items-center gap-3 px-6 py-4 border-b border-border/60">
             <FileText className="w-5 h-5 text-blue-400" />
             <div className="text-lg font-black">Cek naskah</div>
-            <div className="text-xs text-foreground/55">Edit kalimat yang kurang pas. Panel tanpa teks tampil tanpa suara.</div>
+            <div className="text-xs text-foreground/55">Tulis atau edit narasi per panel (klik gambar untuk memperbesar). Panel tanpa teks tampil tanpa suara.</div>
             <button className="ml-auto h-8 w-8 rounded-md hover:bg-foreground/10 flex items-center justify-center" title="Tutup tanpa membuat video" onClick={async () => { await saveEdits(); setPhase('ask'); onClose(); }}><X className="w-4 h-4" /></button>
           </div>
           {scripts.length > 1 && (
             <div className="flex gap-1 px-6 pt-3 overflow-x-auto">
-              {scripts.map((s, i) => <button key={s.dir} onClick={() => setTab(i)} className={`px-3 py-1.5 rounded-lg text-sm whitespace-nowrap ${i === tab ? 'bg-blue-600 text-white' : 'bg-foreground/5 hover:bg-foreground/10'}`}>{s.label}</button>)}
+              {scripts.map((s, i) => <button key={s.dir} onClick={() => setTab(i)} className={`px-3 py-1.5 rounded-lg text-sm whitespace-nowrap ${i === tab ? 'bg-blue-600 text-white' : 'bg-foreground/5 hover:bg-foreground/10'}`}>{s.label}{(() => { const n = s.items.filter((it) => !valFor(s.dir, it.name, it.text).trim()).length; return n ? <span className="ml-1.5 px-1.5 rounded bg-amber-500 text-black text-[10px] font-bold">{n}</span> : null; })()}</button>)}
             </div>
           )}
           <div className="flex-1 overflow-auto px-6 py-4 space-y-3">
             {!sc ? <div className="text-sm text-foreground/50">Tidak ada naskah.</div> : sc.items.map((it) => (
               <div key={it.name} className="flex gap-4 items-start">
-                <div className="w-28 shrink-0 rounded-lg overflow-hidden bg-foreground/5 relative">
+                <div className="w-52 shrink-0 rounded-lg overflow-hidden bg-foreground/5 relative cursor-zoom-in" onClick={() => it.thumb && setZoom(it.thumb)}>
                   {it.thumb ? <img src={it.thumb} className="w-full" /> : <div className="h-20" />}
                   <div className="absolute top-1 left-1 text-[10px] font-bold bg-black/70 text-white rounded px-1.5">{it.name}</div>
                 </div>
-                <textarea value={val(it.name, it.text)} rows={3}
+                <textarea value={val(it.name, it.text)} rows={4}
                   onChange={(e) => setEdits((cur) => ({ ...cur, [sc.dir]: { ...(cur[sc.dir] || {}), [it.name]: e.target.value } }))}
-                  className="flex-1 rounded-lg bg-foreground/5 border border-border px-3 py-2 text-sm leading-relaxed outline-none focus:border-blue-500 resize-y" placeholder="(tanpa narasi)" />
+                  className={`flex-1 rounded-lg bg-foreground/5 border px-3 py-2 text-sm leading-relaxed outline-none focus:border-blue-500 resize-y ${val(it.name, it.text).trim() ? 'border-border' : 'border-amber-500/60'}`} placeholder="Tulis narasi panel ini (kosongkan kalau tanpa suara)" />
               </div>
             ))}
           </div>
+          {zoom && <div className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-6 cursor-zoom-out" onClick={() => setZoom(null)}><img src={zoom} className="max-h-full max-w-full object-contain" /></div>}
           <div className="flex items-center gap-2 px-6 py-4 border-t border-border/60">
             <span className="text-xs text-foreground/50">{empty ? `${empty} panel tanpa teks` : 'Semua panel punya teks'}</span>
             <Button variant="ghost" className="ml-auto" onClick={async () => { await saveEdits(); toast.success('Naskah disimpan'); }}>Simpan saja</Button>
@@ -135,14 +137,15 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} />Cek naskah dulu sebelum suara dan video dibuat</label>
           <div className="text-xs text-foreground/55 leading-relaxed">
             {missing === null ? 'Memeriksa naskah...' : needClaude
-              ? <>Ada {missing} panel yang belum punya naskah. Claude di laptop ini membaca halaman asli dan menulisnya (memakai kuota langganan Claude, tanpa API key){review ? ', lalu naskahnya ditampilkan untuk dicek.' : ', lalu langsung membuat suara dan video.'}</>
+              ? claude === null ? <>Ada {missing} panel yang belum punya naskah.</> : <>Ada {missing} panel yang belum punya naskah. Claude di laptop ini membaca halaman asli dan menulisnya (memakai kuota langganan Claude, tanpa API key){review ? ', lalu naskahnya ditampilkan untuk dicek.' : ', lalu langsung membuat suara dan video.'}</>
               : <>Naskah semua chapter sudah lengkap{review ? ', jadi langsung ditampilkan untuk dicek.' : ', jadi langsung dibuat suara dan videonya (tidak memakai kuota Claude).'}</>}
             {' '}Hasil masuk ke folder <b>Video</b>; laptop berbunyi 3x saat selesai.
           </div>
-          {claude === null && needClaude && <div className="text-xs text-amber-400 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" />Claude Code belum ditemukan di laptop ini. Pasang dan login Claude Code dulu, atau minta lewat chat.</div>}
+          {claude === null && needClaude && <div className="text-xs text-amber-400 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" /><span>Claude Code belum terpasang, jadi naskah belum bisa ditulis otomatis. Klik <b>Tulis naskah sendiri</b> untuk mengetik naskahnya di sini, lalu buat videonya.</span></div>}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>Batal</Button>
-            <Button className="bg-blue-600 hover:bg-blue-700 text-white" disabled={missing === null || (needClaude && !claude)} onClick={start}><Film className="w-4 h-4 mr-1.5" />Mulai</Button>
+            <Button variant={needClaude && claude === null ? 'default' : 'outline'} className={needClaude && claude === null ? 'bg-blue-600 hover:bg-blue-700 text-white' : ''} disabled={missing === null} onClick={() => { jobRef.current = { chapters: request!, merge, outName: outName.trim() || undefined }; openReview(request!); }}><FileText className="w-4 h-4 mr-1.5" />Tulis naskah sendiri</Button>
+            {!(needClaude && claude === null) && <Button className="bg-blue-600 hover:bg-blue-700 text-white" disabled={missing === null || (needClaude && !claude)} onClick={start}><Film className="w-4 h-4 mr-1.5" />{needClaude ? 'Tulis otomatis (Claude)' : 'Mulai'}</Button>}
           </div>
         </div>
       </div>

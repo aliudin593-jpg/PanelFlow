@@ -386,7 +386,7 @@ function registerIpc() {
       const name = f.replace(/\.[^.]+$/, '');
       const tf = path.join(tdir, name + '.txt');
       let thumb = null;
-      try { const img = nativeImage.createFromPath(path.join(pdir, f)); if (!img.isEmpty()) thumb = img.resize({ width: 220 }).toDataURL(); } catch { /* skip */ }
+      try { const img = nativeImage.createFromPath(path.join(pdir, f)); if (!img.isEmpty()) thumb = img.resize({ width: Math.min(900, img.getSize().width) }).toJPEG(85).toString('base64'); thumb = 'data:image/jpeg;base64,' + thumb; } catch { /* skip */ }
       return { name, thumb, text: fs.existsSync(tf) ? fs.readFileSync(tf, 'utf8').trim() : '' };
     });
     return { dir: full, label: parts.slice(1).join(' › '), items };
