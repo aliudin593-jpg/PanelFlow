@@ -10,6 +10,7 @@ import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing
 import { desktop } from './services/desktop';
 import { recordPageCuts, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
+import { FolderExplorer } from './components/FolderExplorer';
 
 type Rects = { pageIndex: number; rects: { x: number; y: number; width: number; height: number }[] }[];
 const CATEGORIES = ['Manhwa', 'Manga', 'Manhua', 'Webtoon', 'Komik Indonesia', 'Komik Barat', 'Lainnya'];
@@ -59,14 +60,21 @@ export default function CutterApp() {
   });
   const lastChapterDir: string | null = (info?.last as any)?.chapterDir || null;
 
-  /** Windows folder window: go into folders, make a new one, pick the Chapter folder. */
-  const pickChapterFolder = async (): Promise<NonNullable<typeof target> | null> => {
-    const picked = await desktop!.chooseFolder();
-    if (!picked) return null;
-    const t = await desktop!.inspectFolder(picked);
-    setMeta(t.meta);
-    return t;
-  };
+  // the folder open in the explorer = where cuts are saved
+  const [explorerDir, setExplorerDir] = useState<string | null>(null);
+  const [explorerKey, setExplorerKey] = useState(0);
+  useEffect(() => {
+    if (explorerDir || !info) return;
+    const last = info.lastSaveDir;
+    // start in the title folder of the last save, so the next chapter is one click away
+    setExplorerDir(last ? last.replace(/[\\/][^\\/]+[\\/]?$/, '') : info.panelsRoot);
+  }, [info]);
+  const atPanelsRoot = !explorerDir || !info || explorerDir.replace(/[\\/]+$/, '').toLowerCase() === info.panelsRoot.replace(/[\\/]+$/, '').toLowerCase();
+  // keep the save target in step with the explorer
+  useEffect(() => {
+    if (!pending || !explorerDir || atPanelsRoot) { setTarget(null); return; }
+    desktop!.inspectFolder(explorerDir).then((t) => { setTarget(t); setMeta(t.meta); setMode(t.existing ? 'append' : 'replace'); }).catch(() => setTarget(null));
+  }, [pending, explorerDir, atPanelsRoot]);
 
   const addFiles = async (files: FileList | File[]) => {
     const list = [...files].sort((a, b) => natural(a.name, b.name));
@@ -100,13 +108,13 @@ export default function CutterApp() {
   }, [cutting]);
 
   const loadSavedPages = async () => {
-    if (!desktop) return;
-    const t = await pickChapterFolder();
-    if (!t) return;
+    if (!desktop || !explorerDir || atPanelsRoot) { toast.info('Buka dulu folder chapter-nya di penjelajah folder.'); return; }
+    const t = await desktop.inspectFolder(explorerDir);
     const urls = await desktop.loadPages(t.pages);
-    if (!urls.length) { toast.info('Belum ada halaman asli di folder Asli chapter ini.'); return; }
+    if (!urls.length) { toast.info('Belum ada halaman asli di folder chapter ini.'); return; }
+    setMeta(t.meta);
     setPages(urls);
-    toast.success(`${urls.length} halaman dimuat dari ${t.pages}`);
+    toast.success(`${urls.length} halaman asli dimuat`);
   };
 
   const startCutting = () => {
@@ -132,18 +140,9 @@ export default function CutterApp() {
       }
       if (!panels.length) { toast.error('Belum ada kotak potongan.'); return; }
       setPending({ panels, rects: ordered, suggestions: meta.suggestions });
-      setBusy(null);
-      await chooseTarget();
     } finally {
       setBusy(null);
     }
-  };
-
-  const chooseTarget = async () => {
-    const t = await pickChapterFolder();
-    if (!t) return;
-    setTarget(t);
-    setMode(t.existing ? 'append' : 'replace');
   };
 
   const save = async () => {
@@ -176,6 +175,7 @@ export default function CutterApp() {
       setPending(null);
       setTarget(null);
       setPages([]);
+      setExplorerKey((k) => k + 1);
       await refresh();
     } catch (e: any) {
       toast.error('Gagal menyimpan: ' + (e?.message || e));
@@ -230,12 +230,7 @@ export default function CutterApp() {
 
       <main className="max-w-5xl mx-auto p-8 grid md:grid-cols-[1fr_300px] gap-8">
         <section className="space-y-5">
-          <div className="text-xs text-foreground/60 leading-relaxed">
-            Masukkan halaman, potong, lalu klik <b>Selesai</b>. Setelah itu jendela folder terbuka: masuk ke folder
-            <span className="font-mono"> Panels › Manhwa › Judul › </span>lalu pilih atau buat folder <b>Chapter</b>-nya.
-            Di dalamnya otomatis dibuat <span className="font-mono">Potongan</span> (panel) dan <span className="font-mono">Asli</span> (halaman panjang).
-            {lastChapterDir && <div className="mt-1 text-foreground/50">Terakhir disimpan: <span className="font-mono break-all">{lastChapterDir}</span></div>}
-          </div>
+          {explorerDir && <FolderExplorer dir={explorerDir} onDirChange={setExplorerDir} refreshKey={explorerKey} />}
 
           <label
             className="block rounded-2xl border-2 border-dashed border-border hover:border-blue-500/60 p-10 text-center cursor-pointer transition-colors"
@@ -274,7 +269,7 @@ export default function CutterApp() {
             <Button disabled={!!busy || !pages.length} onClick={startCutting} className="h-12 px-8 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold">
               <Scissors className="w-4 h-4 mr-2" />Mulai Potong
             </Button>
-            <Button variant="outline" disabled={!!busy} onClick={loadSavedPages} className="h-12 rounded-2xl" title="Pilih folder chapter yang halaman aslinya sudah tersimpan, untuk dipotong ulang">
+            <Button variant="outline" disabled={!!busy || atPanelsRoot} onClick={loadSavedPages} className="h-12 rounded-2xl" title="Muat halaman asli dari folder chapter yang sedang dibuka, untuk dipotong ulang">
               <FolderInput className="w-4 h-4 mr-2" />Muat halaman tersimpan
             </Button>
             {lastSaved && <Button variant="ghost" className="h-12" onClick={() => desktop!.openDir(lastSaved)}><FolderOpen className="w-4 h-4 mr-2" />Buka hasil terakhir</Button>}
@@ -285,12 +280,12 @@ export default function CutterApp() {
               <div className="font-bold flex items-center gap-2"><Save className="w-4 h-4" />Simpan {pending.panels.length} panel</div>
               {target ? (
                 <div className="text-xs space-y-1">
-                  <div className="text-foreground/50">Folder chapter:</div>
+                  <div className="text-foreground/50">Ke folder yang sedang dibuka:</div>
                   <div className="font-mono break-all">{target.chapterDir}</div>
-                  <div className="text-foreground/50">Panel ke <span className="font-mono">Potongan</span>, halaman panjang ke <span className="font-mono">Asli</span>.</div>
+                  <div className="text-foreground/50">Panel masuk ke <span className="font-mono">Potongan</span>, strip panjang aslinya ke <span className="font-mono">Asli</span> (dipakai AI untuk memahami cerita).</div>
                 </div>
               ) : (
-                <div className="text-xs text-foreground/60">Pilih folder Chapter tempat menyimpan.</div>
+                <div className="text-xs text-amber-400">Buka folder chapter tujuan di penjelajah folder di atas (atau buat dengan "Folder baru"), lalu klik Simpan.</div>
               )}
               {target && target.existing > 0 && (
                 <div className="flex gap-4 text-xs">
@@ -299,9 +294,8 @@ export default function CutterApp() {
                 </div>
               )}
               <div className="flex gap-2">
-                {target && <Button onClick={save} disabled={!!busy} className="bg-blue-600 hover:bg-blue-700 text-white">Simpan</Button>}
-                <Button variant={target ? 'outline' : 'default'} onClick={chooseTarget} disabled={!!busy}><FolderOpen className="w-4 h-4 mr-2" />{target ? 'Ganti folder...' : 'Pilih folder...'}</Button>
-                <Button variant="ghost" onClick={() => { setPending(null); setTarget(null); setCutting(true); }}>Kembali memotong</Button>
+                <Button onClick={save} disabled={!!busy || !target} className="bg-blue-600 hover:bg-blue-700 text-white">Simpan</Button>
+                <Button variant="ghost" onClick={() => { setPending(null); setCutting(true); }}>Kembali memotong</Button>
               </div>
             </div>
           )}

@@ -122,8 +122,88 @@ function registerIpc() {
       tree[k] = {};
       for (const j of subdirs(path.join(r, 'Panels', k))) tree[k][j] = subdirs(path.join(r, 'Panels', k, j));
     }
-    return { root: r, last: readSettings().last || null, tree };
+    const st = readSettings();
+    return { root: r, panelsRoot: path.join(r, 'Panels'), last: st.last || null, lastSaveDir: st.lastSaveDir || null, tree };
   });
+  // ---------------- folder explorer (inside <root>\Panels only)
+  const panelsRoot = () => { const p = path.join(root(), 'Panels'); fs.mkdirSync(p, { recursive: true }); return p; };
+  const inside = (p) => {
+    const base = path.resolve(panelsRoot());
+    const abs = path.resolve(String(p || base));
+    const rel = path.relative(base, abs);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('Folder di luar Panels');
+    return abs;
+  };
+  const isHelper = (n) => [POT, ASLI].map((x) => x.toLowerCase()).includes(String(n).toLowerCase());
+  const folderInfo = (dir, name) => {
+    const full = path.join(dir, name);
+    const panels = images(path.join(full, POT)).length;
+    const pages = images(path.join(full, ASLI)).length;
+    const sub = subdirs(full).filter((n) => !isHelper(n)).length;
+    return { name, path: full, isChapter: fs.existsSync(path.join(full, POT)) || fs.existsSync(path.join(full, ASLI)), panels, pages, sub };
+  };
+  ipcMain.handle('explorer:list', (_e, dir) => {
+    const base = panelsRoot();
+    let d;
+    try { d = inside(dir); } catch { d = base; }
+    if (!fs.existsSync(d)) d = base;
+    const rel = path.relative(base, d);
+    const crumbs = [{ name: 'Panels', path: base }];
+    let acc = base;
+    for (const seg of rel ? rel.split(/[\\/]+/) : []) { acc = path.join(acc, seg); crumbs.push({ name: seg, path: acc }); }
+    const folders = subdirs(d).filter((n) => !isHelper(n)).map((n) => folderInfo(d, n));
+    const here = folderInfo(path.dirname(d), path.basename(d));
+    return { dir: d, root: base, atRoot: d === base, crumbs, folders, here: { panels: here.panels, pages: here.pages, isChapter: here.isChapter } };
+  });
+  ipcMain.handle('explorer:mkdir', (_e, { dir, name }) => {
+    const n = safeName(name, '');
+    if (!n) throw new Error('Nama folder kosong');
+    if (isHelper(n)) throw new Error(`"${n}" dipakai otomatis oleh aplikasi`);
+    const p = path.join(inside(dir), n);
+    if (fs.existsSync(p)) throw new Error('Folder itu sudah ada');
+    fs.mkdirSync(p, { recursive: true });
+    return p;
+  });
+  ipcMain.handle('explorer:rename', (_e, { dir, name }) => {
+    const from = inside(dir);
+    if (from === path.resolve(panelsRoot())) throw new Error('Folder Panels tidak bisa diganti namanya');
+    const n = safeName(name, '');
+    if (!n) throw new Error('Nama folder kosong');
+    const to = path.join(path.dirname(from), n);
+    if (to.toLowerCase() !== from.toLowerCase() && fs.existsSync(to)) throw new Error('Nama itu sudah dipakai');
+    fs.renameSync(from, to);
+    const st = readSettings();
+    if (st.lastSaveDir && st.lastSaveDir.toLowerCase().startsWith(from.toLowerCase())) writeSettings({ ...st, lastSaveDir: to + st.lastSaveDir.slice(from.length) });
+    return to;
+  });
+  ipcMain.handle('explorer:trash', async (e, dir) => {
+    const p = inside(dir);
+    if (p === path.resolve(panelsRoot())) throw new Error('Folder Panels tidak bisa dihapus');
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Hapus', 'Batal'], defaultId: 1, cancelId: 1, title: 'Hapus folder', message: `Hapus folder "${path.basename(p)}" beserta isinya?`, detail: 'Folder dipindahkan ke Recycle Bin, jadi masih bisa dikembalikan.' });
+    if (r.response !== 0) return false;
+    await shell.trashItem(p);
+    return true;
+  });
+  ipcMain.handle('explorer:search', (_e, q) => {
+    const needle = String(q || '').trim().toLowerCase();
+    if (!needle) return [];
+    const base = panelsRoot();
+    const out = [];
+    const walk = (d, depth) => {
+      if (out.length >= 60 || depth > 6) return;
+      for (const n of subdirs(d)) {
+        if (isHelper(n)) continue;
+        const full = path.join(d, n);
+        if (n.toLowerCase().includes(needle)) out.push({ ...folderInfo(d, n), rel: path.relative(base, full) });
+        walk(full, depth + 1);
+      }
+    };
+    walk(base, 0);
+    return out;
+  });
+  ipcMain.handle('explorer:open', (_e, dir) => shell.openPath(inside(dir)));
+
   ipcMain.handle('cutter:chooseRoot', async () => {
     const r = await dialog.showOpenDialog({ title: 'Pilih folder PanelFlow (berisi Panels, Teks ...)', defaultPath: root(), properties: ['openDirectory', 'createDirectory'] });
     if (r.canceled || !r.filePaths[0]) return null;

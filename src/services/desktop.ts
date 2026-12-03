@@ -27,14 +27,22 @@ export interface VideoJob {
 }
 
 export interface CutterTarget { panels: string; pages: string; existing: number }
+export interface ExplorerFolder { name: string; path: string; isChapter: boolean; panels: number; pages: number; sub: number; rel?: string }
+export interface ExplorerListing { dir: string; root: string; atRoot: boolean; crumbs: { name: string; path: string }[]; folders: ExplorerFolder[]; here: { panels: number; pages: number; isChapter: boolean } }
 export interface DesktopApi {
   isDesktop: true;
   platform: string;
   // cutting tool
-  cutterInfo(): Promise<{ root: string; last: { panelsDir: string; kategori?: string; judul?: string; chapter?: string } | null; tree: Record<string, Record<string, string[]>> }>;
+  cutterInfo(): Promise<{ root: string; panelsRoot: string; lastSaveDir: string | null; last: { panelsDir: string; kategori?: string; judul?: string; chapter?: string } | null; tree: Record<string, Record<string, string[]>> }>;
   chooseRoot(): Promise<string | null>;
   chooseFolder(suggested?: string): Promise<string | null>;
   targetFor(q: { kategori: string; judul: string; chapter: string }): Promise<CutterTarget>;
+  explorerList(dir?: string | null): Promise<ExplorerListing>;
+  explorerMkdir(q: { dir: string; name: string }): Promise<string>;
+  explorerRename(q: { dir: string; name: string }): Promise<string>;
+  explorerTrash(dir: string): Promise<boolean>;
+  explorerSearch(q: string): Promise<ExplorerFolder[]>;
+  explorerOpen(dir: string): Promise<string>;
   inspectFolder(dir: string): Promise<{ chapterDir: string; panels: string; pages: string; existing: number; pagesExisting: number; meta: { kategori: string; judul: string; chapter: string } }>;
   loadPages(dir: string): Promise<string[]>;
   saveCuts(job: { panelsDir: string; pagesDir: string | null; panels: string[]; pages: string[]; mode: 'replace' | 'append'; meta: Record<string, string> }): Promise<{ written: number; panelsDir: string }>;
