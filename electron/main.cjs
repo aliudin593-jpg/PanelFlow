@@ -8,6 +8,7 @@ const cutDataset = require('./lib/cutDataset.cjs');
 const { renderVideo } = require('./lib/videoRender.cjs');
 const audioStore = require('./lib/audioStore.cjs');
 const voiceStudio = require('./lib/voiceStudio.cjs');
+const folderLearn = require('./lib/folderLearn.cjs');
 
 const isDev = !app.isPackaged && !!process.env.VITE_DEV_SERVER_URL;
 
@@ -151,6 +152,31 @@ function registerIpc() {
     const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
     return `data:${mime};base64,${fs.readFileSync(abs).toString('base64')}`;
   });
+  // learn from folders of panels that were already cut (outside the app too)
+  const importable = new Set();
+  ipcMain.handle('cuts:scanFolder', async (_e, which) => {
+    let root = paths().dataDir;
+    if (which !== 'data') {
+      const r = await dialog.showOpenDialog({
+        title: 'Pilih folder komik yang sudah dipotong (berisi panel + halaman asli)',
+        defaultPath: path.join(paths().dataDir, 'Panels'),
+        properties: ['openDirectory'],
+      });
+      if (r.canceled || !r.filePaths[0]) return null;
+      root = r.filePaths[0];
+    }
+    const res = folderLearn.scanFolders(root);
+    for (const c of res.chapters) for (const f of [...c.panels, ...c.pages]) importable.add(path.resolve(f));
+    return res;
+  });
+  ipcMain.handle('cuts:readImage', (_e, file) => {
+    const abs = path.resolve(String(file || ''));
+    if (!importable.has(abs) || !fs.existsSync(abs)) return null;
+    const ext = path.extname(abs).slice(1).toLowerCase();
+    const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext}`;
+    return `data:${mime};base64,${fs.readFileSync(abs).toString('base64')}`;
+  });
+  ipcMain.handle('cuts:recordImported', (_e, records) => cutDataset.appendCutRecords(paths().datasetDir, records, { skipSame: true }));
   ipcMain.handle('cuts:getProfile', () => cutDataset.readProfile(paths().datasetDir));
   ipcMain.handle('cuts:saveProfile', (_e, profile) => cutDataset.writeProfile(paths().datasetDir, profile));
   ipcMain.handle('cuts:exportYolo', async () => {

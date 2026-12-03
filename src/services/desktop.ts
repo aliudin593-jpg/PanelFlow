@@ -50,9 +50,22 @@ export interface DesktopApi {
   getStyleProfile(): Promise<StyleProfile | null>;
   saveStyleProfile(profile: StyleProfile): Promise<void>;
   exportYolo(): Promise<{ out: string; count: number } | null>;
+  scanCutFolder(which?: 'data' | 'choose'): Promise<FolderScan | null>;
+  readImportImage(file: string): Promise<string | null>;
+  recordImportedCuts(records: unknown[]): Promise<number>;
   renderVideo(job: VideoJob): Promise<{ outPath: string; duration: number } | null>;
   onVideoProgress(cb: (p: number) => void): () => void;
 }
 
 export const desktop: DesktopApi | null = (globalThis as any).panelflow?.isDesktop ? (globalThis as any).panelflow : null;
 export const isDesktop = !!desktop;
+
+export interface FolderChapter {
+  dir: string;
+  category?: string;
+  titleName?: string;
+  chapterName?: string;
+  panels: string[];
+  pages: string[];
+}
+export interface FolderScan { root: string; chapters: FolderChapter[]; orphans: { dir: string; panels: number }[] }

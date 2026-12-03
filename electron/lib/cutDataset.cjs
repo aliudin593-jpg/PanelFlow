@@ -43,12 +43,31 @@ function savePageImage(datasetDir, dataUrl) {
  * Append one record per page.
  * record.pageDataUrl is replaced by pageHash/pageFile before it is written.
  */
-function appendCutRecords(datasetDir, records) {
+function sameBoxes(a = [], b = []) {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort((p, q) => p.order - q.order), sb = [...b].sort((p, q) => p.order - q.order);
+  return sa.every((p, i) => {
+    const q = sb[i];
+    const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x));
+    const iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y));
+    const inter = ix * iy, uni = p.w * p.h + q.w * q.h - inter;
+    return uni > 0 && inter / uni > 0.9;
+  });
+}
+
+/**
+ * opts.skipSame: skip a record when the newest record for the same page already
+ * has (almost) the same boxes - re-importing a folder adds nothing twice.
+ * Returns the number of records written.
+ */
+function appendCutRecords(datasetDir, records, opts = {}) {
   ensureDir(datasetDir);
   const lines = [];
+  const latest = opts.skipSame ? new Map(latestPerPage(readCutRecords(datasetDir)).map((r) => [r.pageHash, r])) : null;
   for (const rec of records) {
     const { pageDataUrl, ...rest } = rec;
     const page = pageDataUrl ? savePageImage(datasetDir, pageDataUrl) : { hash: rest.pageHash, file: rest.pageFile };
+    if (latest && latest.has(page.hash) && sameBoxes(latest.get(page.hash).boxes, rest.boxes)) continue;
     lines.push(JSON.stringify({
       schema: SCHEMA_VERSION,
       id: rest.id || crypto.randomUUID(),

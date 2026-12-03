@@ -1,6 +1,6 @@
 
 import { GoogleGenAI, Type } from "@google/genai";
-import { addUsage } from "./ai";
+import { addUsage, type VisionPart } from "./ai";
 
 let customApiKey = "";
 
@@ -108,6 +108,25 @@ export async function generatePanelScripts(
   return allResults;
 }
 
+
+/** Provider-neutral JSON call with images (data URLs) and text; used by scriptWriter. */
+export async function visionJson<T>(system: string, parts: VisionPart[], schema: Record<string, unknown>): Promise<T> {
+  const gparts = parts.map((p) => {
+    if ('text' in p) return { text: p.text };
+    const m = /^data:([^;]+);base64,(.*)$/s.exec(p.image);
+    if (!m) throw new Error('Gambar harus berupa data URL');
+    return { inlineData: { mimeType: m[1], data: m[2] } };
+  });
+  return withRetry(async () => {
+    const response = await getGenAI().models.generateContent({
+      model: "gemini-3-flash-preview",
+      contents: [{ role: 'user', parts: gparts }],
+      config: { systemInstruction: system, responseMimeType: "application/json", responseJsonSchema: schema },
+    });
+    addUsage(response.usageMetadata?.promptTokenCount || 0, response.usageMetadata?.candidatesTokenCount || 0);
+    return JSON.parse(response.text || '{}') as T;
+  });
+}
 
 async function withRetry<T>(operation: () => Promise<T>, maxRetries = 5, baseDelay = 3000): Promise<T> {
   let attempt = 0;

@@ -1,7 +1,7 @@
 // Any OpenAI-compatible chat API (OpenAI, OpenRouter, Groq, DeepSeek,
 // Together, local Ollama / LM Studio, ...). Configure base URL, key, model.
 import { downscaleForAI } from './gemini';
-import { addUsage } from './ai';
+import { addUsage, type VisionPart } from './ai';
 
 let cfg = { baseUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-4o-mini' };
 export function configureOpenAiCompat(c: Partial<typeof cfg>) {
@@ -25,6 +25,12 @@ async function chatJson<T>(system: string, content: any[]): Promise<T> {
   const text: string = data.choices?.[0]?.message?.content || '';
   const m = text.match(/\{[\s\S]*\}/);
   return JSON.parse(m ? m[0] : text) as T;
+}
+
+/** Provider-neutral JSON call with images (data URLs) and text; used by scriptWriter. */
+export async function visionJson<T>(system: string, parts: VisionPart[], schema: Record<string, unknown>): Promise<T> {
+  const content = parts.map((p) => ('text' in p ? { type: 'text', text: p.text } : { type: 'image_url', image_url: { url: p.image } }));
+  return chatJson<T>(`${system}\n\nReply ONLY with JSON that matches this JSON Schema:\n${JSON.stringify(schema)}`, content);
 }
 
 const lengthInstruction = (s?: string) => (s === 'Short' ? 'Very brief, punchy (1 sentence max)' : s === 'Detailed' ? 'Detailed, descriptive (4+ sentences)' : 'Normal (1-3 sentences)');

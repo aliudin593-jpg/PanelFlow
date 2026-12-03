@@ -2,7 +2,7 @@
 // Text-to-speech stays on Gemini: Claude does not generate audio.
 import Anthropic from '@anthropic-ai/sdk';
 import { downscaleForAI } from './gemini';
-import { addUsage } from './ai';
+import { addUsage, type VisionPart } from './ai';
 
 export const CLAUDE_MODELS = [
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (terbaik)' },
@@ -23,11 +23,12 @@ function client() {
   return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 4 });
 }
 
-async function askJson<T>(content: Anthropic.Beta.Messages.BetaContentBlockParam[], schema: Record<string, unknown>, system: string): Promise<T> {
+async function askJson<T>(content: Anthropic.Beta.Messages.BetaContentBlockParam[], schema: Record<string, unknown>, system: string, cacheSystem = false): Promise<T> {
   const response = await client().beta.messages.create({
     model,
     max_tokens: 16000,
-    system,
+    // the system prompt carries the story codex: cache it so every page of a chapter re-reads it at a fraction of the price
+    system: cacheSystem ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] : system,
     // on a safety decline, retry on the model Anthropic recommends instead of failing
     // Haiku has no server-side fallback; the others retry a safety decline on the recommended model
     ...(model.startsWith('claude-haiku') ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }),
@@ -40,6 +41,17 @@ async function askJson<T>(content: Anthropic.Beta.Messages.BetaContentBlockParam
   if (response.stop_reason === 'max_tokens') throw new Error('Jawaban Claude terpotong (terlalu panjang).');
   const text = response.content.flatMap(b => (b.type === 'text' ? [b.text] : [])).join('');
   return JSON.parse(text) as T;
+}
+
+/** Provider-neutral JSON call with images (data URLs) and text; used by scriptWriter. */
+export async function visionJson<T>(system: string, parts: VisionPart[], schema: Record<string, unknown>): Promise<T> {
+  const content: Anthropic.Beta.Messages.BetaContentBlockParam[] = parts.map((p) => {
+    if ('text' in p) return { type: 'text', text: p.text };
+    const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.*)$/s.exec(p.image);
+    if (!m) throw new Error('Gambar harus berupa data URL');
+    return { type: 'image', source: { type: 'base64', media_type: m[1] as 'image/jpeg', data: m[2] } };
+  });
+  return askJson<T>(content, schema, system, true);
 }
 
 function lengthInstruction(setting?: string) {

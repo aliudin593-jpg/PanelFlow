@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('panelflow', {
   getStyleProfile: () => ipcRenderer.invoke('cuts:getProfile'),
   saveStyleProfile: (profile) => ipcRenderer.invoke('cuts:saveProfile', profile),
   exportYolo: () => ipcRenderer.invoke('cuts:exportYolo'),
+  scanCutFolder: (which) => ipcRenderer.invoke('cuts:scanFolder', which),
+  readImportImage: (file) => ipcRenderer.invoke('cuts:readImage', file),
+  recordImportedCuts: (records) => ipcRenderer.invoke('cuts:recordImported', records),
 
   renderVideo: (job) => ipcRenderer.invoke('video:render', job),
   onVideoProgress: (cb) => {

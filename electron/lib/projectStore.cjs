@@ -15,12 +15,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { codexToText, parseCodexText } = require('./codexText.cjs');
 const { parseDataUrl } = require('./cutDataset.cjs');
 
 const ASSET_PREFIX = 'asset:';
 const FILE_PREFIX = 'file:';
 const TREES = ['Panels', 'Text', 'Audio', 'Pages'];
-const MANAGED_FILE = /^(\d{3}\.(png|jpe?g|webp|txt|wav)|page-\d{3}\.(png|jpe?g|webp)|_naskah\.txt|_metadata\.txt|\.audio-cache\.json)$/i;
+const MANAGED_FILE = /^(\d{3}\.(png|jpe?g|webp|txt|wav)|page-\d{3}\.(png|jpe?g|webp)|_naskah\.txt|_metadata\.txt|_codex\.txt|\.audio-cache\.json)$/i;
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', wav: 'audio/wav', xwav: 'audio/wav', mp3: 'audio/mpeg', mpeg: 'audio/mpeg', ogg: 'audio/ogg', mp4: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', webm: 'audio/webm', bin: 'application/octet-stream' };
 
 // in-memory hash of what we last wrote, to skip rewriting unchanged files
@@ -220,6 +221,15 @@ function saveProject(dataDir, project) {
     for (const t of TREES) cleanDir(path.join(dataDir, t, ...old.split('/')));
   }
 
+  // story memory per title: Text/<Kategori>/<Judul>/_codex.txt
+  for (const t of project.titles || []) {
+    if (!t.codex) continue;
+    const ch = (project.chapters || []).find((c) => c.titleId === t.id);
+    const rel = ch && dirs.get(ch.id);
+    if (!rel) continue;
+    writeIfChanged(path.join(dataDir, 'Text', path.dirname(rel), '_codex.txt'), Buffer.from(codexToText(t.codex, t.name), 'utf8'));
+  }
+
   const used = new Set();
   const rest = externalize({ ...project, chapters: undefined }, assetsDir, used);
   const index = { ...rest, chapters, _chapterDirs: [...dirs.values()].map(toPosix), _layout: 2 };
@@ -246,6 +256,16 @@ function loadProject(dataDir) {
       delete p._textFile;
     }
     delete ch._dir;
+  }
+  // story codex edited by hand wins
+  const dirs = chapterDirs(project);
+  for (const t of project.titles || []) {
+    const ch = (project.chapters || []).find((c) => c.titleId === t.id);
+    const rel = ch && dirs.get(ch.id);
+    const f = rel && path.join(dataDir, 'Text', path.dirname(rel), '_codex.txt');
+    if (f && fs.existsSync(f)) {
+      try { t.codex = { ...(t.codex || {}), ...parseCodexText(fs.readFileSync(f, 'utf8')) }; } catch {}
+    }
   }
   delete project._chapterDirs;
   delete project._layout;

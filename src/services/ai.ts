@@ -80,6 +80,12 @@ function impl() {
 export const generatePanelScripts: typeof gemini.generatePanelScripts = (...args) => impl().generatePanelScripts(...args);
 export const generateSocialMetadata: typeof gemini.generateSocialMetadata = (...args) => impl().generateSocialMetadata(...args);
 
+/** A text or image (data URL) part of a provider-neutral request. */
+export type VisionPart = { text: string } | { image: string };
+export function visionJson<T>(system: string, parts: VisionPart[], schema: Record<string, unknown>): Promise<T> {
+  return impl().visionJson<T>(system, parts, schema);
+}
+
 export function getAiSettings() { return current; }
 
 /** Identifies the voice used, so cached audio is remade when the voice changes. */

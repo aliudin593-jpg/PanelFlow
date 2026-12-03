@@ -44,7 +44,8 @@ import {
   FolderUp,
   Brain,
   Wand2,
-  FolderOpen
+  FolderOpen,
+  BookOpen,
 } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
 import { toast, Toaster } from 'sonner';
@@ -70,6 +71,9 @@ import {
 
 import { Project, Panel, ComicChapter, Title, Category } from './types';
 import { fileToBase64, cropImage } from './services/imageProcessing';
+import { generateChapterScripts } from './services/scriptWriter';
+import { codexToText, parseCodexText } from './services/storyMemory';
+import { learnFromFolders, type FolderLearnResult } from './services/folderLearning';
 import { detectPanels, detectPanelsInMyStyle } from './services/gemini';
 import { generatePanelScripts, generateSocialMetadata, generateSpeech, ttsVoiceKey, resetUsage, getUsage, loadAiSettings, DEFAULT_AI_SETTINGS, type AiSettings } from './services/ai';
 import { AiSettingsForm } from './components/AiSettingsForm';
@@ -305,6 +309,21 @@ export default function App() {
 
   // "Belajar Gaya Potong" (learn my cutting style) dialog
   const [isLearnOpen, setIsLearnOpen] = useState(false);
+  // story codex editor (per title)
+  const [codexDraft, setCodexDraft] = useState<{ titleId: string; text: string } | null>(null);
+  const openCodex = () => {
+    const ch = project.chapters.find(c => c.id === project.currentChapterId);
+    const title = ch ? project.titles.find(t => t.id === ch.titleId) : project.titles.find(t => t.id === currentTitleId);
+    if (!title) { toast.error('Pilih judul dulu.'); return; }
+    setCodexDraft({ titleId: title.id, text: codexToText(title.codex, title.name) });
+  };
+  const saveCodex = () => {
+    if (!codexDraft) return;
+    const parsed = parseCodexText(codexDraft.text);
+    setProject(prev => ({ ...prev, titles: prev.titles.map(t => t.id === codexDraft.titleId ? { ...t, codex: { ...parsed, updatedAt: Date.now() } } : t) }));
+    toast.success(`Codex disimpan: ${parsed.entries.length} nama`);
+    setCodexDraft(null);
+  };
   const [learnSummary, setLearnSummary] = useState<Awaited<ReturnType<typeof datasetSummary>> | null>(null);
   const [learnProfile, setLearnProfile] = useState<StyleProfile | null>(null);
   const [learnStatus, setLearnStatus] = useState<string | null>(null);
@@ -320,6 +339,32 @@ export default function App() {
       const prof = await trainCutStyle((msg) => setLearnStatus(msg));
       setLearnProfile(prof);
       toast.success(`Gaya potong dipelajari: kemiripan ${(prof.score * 100).toFixed(0)}%`);
+      await refreshLearn();
+    } catch (e: any) {
+      toast.error(e?.message || String(e));
+    } finally {
+      setLearnStatus(null);
+    }
+  };
+
+  const [folderLearnReport, setFolderLearnReport] = useState<FolderLearnResult | null>(null);
+  const runFolderLearning = async (which: 'data' | 'choose') => {
+    try {
+      setLearnStatus('Mencari folder panel + halaman...');
+      const r = await learnFromFolders(which, (msg, frac) => setLearnStatus(`${Math.round(frac * 100)}% · ${msg}`));
+      if (!r) return;
+      setFolderLearnReport(r);
+      if (!r.chapters) {
+        toast.error('Tidak ditemukan pasangan panel + halaman asli di folder itu.');
+        return;
+      }
+      toast.success(`${r.panelsMatched} panel ditemukan di ${r.pages} halaman (${r.recordsWritten} halaman baru).`);
+      if (r.recordsWritten > 0) {
+        setLearnStatus('Melatih ulang...');
+        const prof = await trainCutStyle((msg) => setLearnStatus(msg));
+        setLearnProfile(prof);
+        toast.success(`Gaya potong dipelajari: kemiripan ${(prof.score * 100).toFixed(0)}%`);
+      }
       await refreshLearn();
     } catch (e: any) {
       toast.error(e?.message || String(e));
@@ -899,47 +944,56 @@ export default function App() {
       setIsProcessing(false);
     }
   };
-  const buildGlobalContext = () => {
-    return project.chapters.map(c => 
+  const buildGlobalContext = (titleId?: string) => {
+    return project.chapters.filter(c => !titleId || c.titleId === titleId).map(c => 
       `[Chapter: ${c.name}]\n` + 
       c.panels.filter(pan => pan.context?.trim()).map(pan => `- ${pan.context}`).join('\n')
     ).filter(c => c.includes('- ')).join('\n\n');
+  };
+
+  /**
+   * Narrate panels from the ORIGINAL pages (balloons outside the cut are kept),
+   * remembering names per title in the codex. Saves scripts, dialogue and codex.
+   */
+  const setScriptProgress = (m: string | null) => { if (m) toast.loading(m, { id: 'scripts' }); else toast.dismiss('scripts'); };
+
+  const writeScripts = async (chapter: ComicChapter, todo: Panel[]) => {
+    const title = project.titles.find(t => t.id === chapter.titleId);
+    const ordered = [...chapter.panels].sort((a, b) => a.order - b.order);
+    const firstTodo = ordered.findIndex(p => p.id === todo[0]?.id);
+    const previousScripts = ordered.slice(0, Math.max(0, firstTodo)).map(p => p.script).filter(s => s?.trim()).slice(-3);
+    const { scripts, codex } = await generateChapterScripts({
+      panels: todo.map(p => ({ id: p.id, imageUrl: p.imageUrl, pageUrl: p.fullPageUrl, rect: p.rect, context: p.context, scriptLength: p.scriptLength })),
+      language: project.settings.language,
+      scriptLength: project.settings.scriptLength || 'Normal',
+      codex: title?.codex,
+      chapterName: chapter.name,
+      lore: buildGlobalContext(chapter.titleId),
+      previousScripts,
+      onProgress: (done, total) => setScriptProgress(`Membaca halaman ${Math.min(done + 1, total)}/${total}`),
+    });
+    setProject(prev => ({
+      ...prev,
+      titles: prev.titles.map(t => t.id === chapter.titleId ? { ...t, codex } : t),
+      chapters: prev.chapters.map(c => c.id !== chapter.id ? c : {
+        ...c,
+        panels: c.panels.map(p => {
+          const r = scripts.find(s => s.id === p.id);
+          return r ? { ...p, script: r.script, dialogue: r.dialogue || p.dialogue } : p;
+        }),
+      }),
+    }));
+    return scripts.length;
   };
 
   const handleBulkScript = async () => {
     if (!currentChapter || selectedPanelIds.size === 0) return;
     setIsProcessing(true);
     try {
-      const selectedPanels = currentChapter.panels.filter(p => selectedPanelIds.has(p.id));
+      const selectedPanels = [...currentChapter.panels].sort((a, b) => a.order - b.order).filter(p => selectedPanelIds.has(p.id));
       resetUsage();
-      
-      const globalContext = buildGlobalContext();
-
-      const scripts = await generatePanelScripts(
-        selectedPanels.map((p) => ({ id: p.id, imageUrl: p.imageUrl, dialogue: p.dialogue, context: p.context, scriptLength: p.scriptLength })),
-        project.settings.language,
-        globalContext,
-        project.settings.scriptLength
-      );
-      console.log("Received scripts:", scripts);
-      
-      setProject(prev => ({
-        ...prev,
-        chapters: prev.chapters.map(c => {
-          if (c.id === currentChapter.id) {
-            return {
-              ...c,
-              panels: c.panels.map(p => {
-                // Try to find by ID first, then by index if necessary (though service should return IDs)
-                const scriptObj = scripts.find((s: any) => s.id === p.id);
-                return scriptObj ? { ...p, script: scriptObj.script } : p;
-              })
-            };
-          }
-          return c;
-        })
-      }));
-      toast.success(`Naskah dibuat untuk panel terpilih${(() => { const u = getUsage(); return u.input + u.output ? ` (${(u.input + u.output).toLocaleString()} token)` : ''; })()}`);
+      const n = await writeScripts(currentChapter, selectedPanels);
+      toast.success(`Naskah dibuat untuk ${n} panel${(() => { const u = getUsage(); return u.input + u.output ? ` (${(u.input + u.output).toLocaleString()} token)` : ''; })()}`);
       setSelectedPanelIds(new Set());
     } catch (error: any) {
       console.error("Bulk script error:", error?.message || error);
@@ -951,6 +1005,7 @@ export default function App() {
       }
     } finally {
       setIsProcessing(false);
+      setScriptProgress(null);
     }
   };
 
@@ -1001,31 +1056,7 @@ export default function App() {
         return;
       }
       resetUsage();
-      const globalContext = buildGlobalContext();
-
-      const scripts = await generatePanelScripts(
-        todo.map(p => ({ id: p.id, imageUrl: p.imageUrl, dialogue: p.dialogue, context: p.context, scriptLength: p.scriptLength })),
-        project.settings.language,
-        globalContext,
-        project.settings.scriptLength
-      );
-      console.log("Received scripts:", scripts);
-      
-      setProject(prev => ({
-        ...prev,
-        chapters: prev.chapters.map(c => {
-          if (c.id === currentChapter.id) {
-            return {
-              ...c,
-              panels: c.panels.map(p => {
-                const scriptObj = scripts.find((s: any) => s.id === p.id);
-                return scriptObj ? { ...p, script: scriptObj.script } : p;
-              })
-            };
-          }
-          return c;
-        })
-      }));
+      await writeScripts(currentChapter, todo);
       toast.success(`Naskah dibuat untuk ${todo.length} panel${(() => { const u = getUsage(); return u.input + u.output ? ` (${(u.input + u.output).toLocaleString()} token)` : ''; })()}`);
     } catch (error: any) {
       console.error("Generate scripts error:", error?.message || error);
@@ -1037,6 +1068,7 @@ export default function App() {
       }
     } finally {
       setIsProcessing(false);
+      setScriptProgress(null);
     }
   };
 
@@ -1919,6 +1951,14 @@ export default function App() {
                     <option value="Normal">Normal Script (1-3 Sentences)</option>
                     <option value="Detailed">Detailed Script (4+ Sentences)</option>
                   </select>
+                  <Button
+                    variant="outline"
+                    onClick={openCodex}
+                    title="Ingatan cerita judul ini: nama tokoh, tempat, benda dan ringkasan"
+                    className="h-12 px-5 rounded-2xl font-black text-xs uppercase tracking-[0.15em] gap-2"
+                  >
+                    <BookOpen className="w-4 h-4" />Codex
+                  </Button>
                   <Button 
                     onClick={handleGenerateScripts} 
                     disabled={isProcessing}
@@ -3458,6 +3498,29 @@ export default function App() {
           </DialogContent>
         </Dialog>
 
+        <Dialog open={!!codexDraft} onOpenChange={(o) => { if (!o) setCodexDraft(null); }}>
+          <DialogContent className="bg-background border-border text-foreground max-w-3xl">
+            <DialogHeader>
+              <DialogTitle className="text-foreground flex items-center gap-2"><BookOpen className="w-5 h-5 text-blue-400" /> Codex Cerita</DialogTitle>
+            </DialogHeader>
+            <p className="text-foreground/60 text-xs leading-relaxed">
+              Ingatan AI untuk judul ini. Terisi otomatis setiap kali naskah dibuat: nama tokoh, tempat, benda, ciri fisik singkat dan ringkasan cerita.
+              AI memakai nama di sini, jadi tokoh yang sudah dikenal tidak disebut "bapak tua itu". Kamu bisa memperbaiki atau menambah nama.
+              Satu baris per nama: <code>Nama | jenis | alias | ciri fisik | catatan | chapter</code>. Juga tersimpan sebagai <code>_codex.txt</code> di folder Text judul ini.
+            </p>
+            <textarea
+              value={codexDraft?.text || ''}
+              onChange={(e) => setCodexDraft(d => d ? { ...d, text: e.target.value } : d)}
+              spellCheck={false}
+              className="w-full h-[50vh] bg-foreground/5 border border-border rounded-xl p-3 font-mono text-xs leading-relaxed"
+            />
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setCodexDraft(null)}>Batal</Button>
+              <Button onClick={saveCodex} className="bg-blue-600 hover:bg-blue-700 text-white">Simpan Codex</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         <Dialog open={isLearnOpen} onOpenChange={setIsLearnOpen}>
           <DialogContent className="bg-background border-border text-foreground max-w-lg">
             <DialogHeader>
@@ -3497,6 +3560,27 @@ export default function App() {
                   </>
                 ) : <div className="text-foreground/50">Belum pernah dilatih.</div>}
               </div>
+              {desktop && (
+                <div className="rounded-xl border border-border/50 p-3 text-xs space-y-2">
+                  <div className="font-semibold">Belajar dari folder gambar</div>
+                  <div className="text-foreground/60 leading-relaxed">
+                    Beri folder berisi halaman asli (belum dipotong) dan panel hasil potonganmu. Aplikasi mencari letak tiap panel di halamannya
+                    lalu menyimpannya sebagai contoh. Offline, tanpa token. Contoh susunan: <code>Judul/Chapter 1/halaman/</code> + <code>Judul/Chapter 1/panel/</code>,
+                    atau satu folder dengan file <code>page-01.jpg</code> dan panel. Urutan panel mengikuti nama file.
+                  </div>
+                  <div className="flex gap-2 flex-wrap">
+                    <Button size="sm" variant="outline" disabled={!!learnStatus} onClick={() => runFolderLearning('choose')}><FolderOpen className="w-3.5 h-3.5 mr-1.5" />Pilih folder...</Button>
+                    <Button size="sm" variant="outline" disabled={!!learnStatus} onClick={() => runFolderLearning('data')}>Pindai folder Panels PanelFlow</Button>
+                  </div>
+                  {folderLearnReport && (
+                    <div className="text-foreground/60 space-y-0.5">
+                      <div>{folderLearnReport.chapters} chapter · {folderLearnReport.pages} halaman · {folderLearnReport.panelsMatched} panel cocok · {folderLearnReport.panelsUnmatched} tidak ketemu · {folderLearnReport.recordsWritten} halaman baru disimpan</div>
+                      {folderLearnReport.unmatchedExamples.length > 0 && <div title={folderLearnReport.unmatchedExamples.join('\n')}>Tidak ketemu (misalnya diedit berat atau halamannya tidak ada): {folderLearnReport.unmatchedExamples.map(f => f.split(/[\\/]/).pop()).join(', ')}</div>}
+                      {folderLearnReport.orphanFolders.length > 0 && <div title={folderLearnReport.orphanFolders.map(o => o.dir).join('\n')}>{folderLearnReport.orphanFolders.length} folder hanya berisi panel tanpa halaman asli, jadi dilewati.</div>}
+                    </div>
+                  )}
+                </div>
+              )}
               {learnStatus && <div className="text-xs text-emerald-400 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{learnStatus}</div>}
             </div>
             <DialogFooter className="gap-2 sm:gap-2 flex-wrap">
