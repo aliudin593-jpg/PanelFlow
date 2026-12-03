@@ -2,11 +2,18 @@
 // folders in <PanelFlow>\Panels. Like the first PanelFlow library, but on disk.
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { ChevronLeft, Plus, Trash2, Pencil, ExternalLink, ImageIcon, Search, X, Loader2, FolderOpen } from 'lucide-react';
+import { ChevronLeft, Plus, Trash2, Pencil, ExternalLink, ImageIcon, Search, X, Loader2, FolderOpen, List, Grid3X3, LayoutGrid, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { desktop, type ExplorerFolder, type ExplorerListing } from '../services/desktop';
 
 export type LibraryLevel = 'kategori' | 'judul' | 'chapter';
+export type ViewMode = 'details' | 'small' | 'medium' | 'large';
+const LS_VIEW = 'pf-library-view';
+const GRID: Record<Exclude<ViewMode, 'details'>, string> = {
+  small: 'grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-3',
+  medium: 'grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-4',
+  large: 'grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-5',
+};
 
 interface Props {
   dir: string | null;
@@ -18,11 +25,11 @@ interface Props {
   onListing?: (l: ExplorerListing) => void;
 }
 
-function Thumb({ dir, tall }: { dir: string; tall?: boolean }) {
+function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }) {
   const [url, setUrl] = useState<string | null | undefined>(undefined);
   useEffect(() => { let live = true; desktop!.libraryThumb(dir).then((u) => { if (live) setUrl(u); }).catch(() => setUrl(null)); return () => { live = false; }; }, [dir]);
   return (
-    <div className={`relative bg-foreground/5 ${tall ? 'aspect-[3/4]' : 'aspect-video'}`}>
+    <div className={`relative bg-foreground/5 overflow-hidden ${box ?? (tall ? 'aspect-[3/4]' : 'aspect-video')}`}>
       {url ? <img src={url} className="absolute inset-0 w-full h-full object-cover object-top" /> : (
         <div className="absolute inset-0 flex items-center justify-center text-foreground/15">{url === undefined ? <Loader2 className="w-6 h-6 animate-spin" /> : <ImageIcon className="w-10 h-10" />}</div>
       )}
@@ -37,6 +44,8 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
   const [renaming, setRenaming] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ExplorerFolder[] | null>(null);
+  const [view, setView] = useState<ViewMode>(() => (localStorage.getItem(LS_VIEW) as ViewMode) || 'medium');
+  const pickView = (v: ViewMode) => { setView(v); localStorage.setItem(LS_VIEW, v); };
 
   const level: LibraryLevel = !list ? 'kategori' : list.crumbs.length <= 1 ? 'kategori' : list.crumbs.length === 2 ? 'judul' : 'chapter';
 
@@ -82,8 +91,8 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
     onDirChange(f.path);
   };
 
-  const tools = (f: ExplorerFolder) => (
-    <div className="absolute top-2 right-2 z-10 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
+  const tools = (f: ExplorerFolder, inline = false) => (
+    <div className={`${inline ? 'absolute inset-y-0 right-0 items-center' : 'absolute top-2 right-2'} z-10 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity`} onClick={(e) => e.stopPropagation()}>
       <button title="Ganti nama" className="w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-blue-600" onClick={() => { setRenaming(f.path); setName(f.name); }}><Pencil className="w-3.5 h-3.5" /></button>
       <button title="Buka di Windows" className="w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-blue-600" onClick={() => desktop!.explorerOpen(f.path)}><ExternalLink className="w-3.5 h-3.5" /></button>
       <button title="Hapus (ke Recycle Bin)" className="w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-red-600" onClick={() => remove(f.path)}><Trash2 className="w-3.5 h-3.5" /></button>
@@ -106,7 +115,12 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
           <div className="text-[11px] text-foreground/40 truncate">{list?.crumbs.map((c, i) => <button key={c.path} className="hover:text-foreground" onClick={() => { onSelectChapter(null); onDirChange(c.path); }}>{i ? ' › ' : ''}{c.name}</button>)}</div>
           <h2 className="text-2xl font-black uppercase tracking-tight truncate">{list?.atRoot ? 'Library' : list?.crumbs[list.crumbs.length - 1].name}</h2>
         </div>
-        <div className="relative w-52 shrink-0">
+        <div className="flex items-center bg-foreground/5 p-1 rounded-xl border border-border/50 shrink-0">
+          {([['details', List, 'Details (daftar)'], ['small', Grid3X3, 'Ikon kecil'], ['medium', LayoutGrid, 'Ikon sedang'], ['large', Square, 'Ikon besar']] as const).map(([v, Icon, t]) => (
+            <button key={v} title={t} onClick={() => pickView(v)} className={`h-8 w-8 rounded-lg flex items-center justify-center transition-all ${view === v ? 'bg-blue-600 text-white' : 'text-foreground/50 hover:text-foreground hover:bg-foreground/10'}`}><Icon className="w-4 h-4" /></button>
+          ))}
+        </div>
+        <div className="relative w-56 shrink-0">
           <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-foreground/40" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari judul / chapter..." className="w-full h-10 pl-8 pr-7 rounded-xl bg-foreground/5 border border-border text-sm outline-none focus:border-blue-500" />
           {query && <button className="absolute right-2 top-1/2 -translate-y-1/2 text-foreground/40" onClick={() => setQuery('')}><X className="w-3.5 h-3.5" /></button>}
@@ -123,22 +137,30 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
 
       {results && <div className="text-xs text-foreground/50">{results.length ? `Hasil pencarian "${query}"` : `Tidak ada yang cocok dengan "${query}"`}</div>}
 
-      {/* kategori tiles */}
-      {level === 'kategori' && !results && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-          {rows.map((f) => (
-            <div key={f.path} onClick={() => open(f)} className="group relative h-24 rounded-3xl border-2 border-border bg-foreground/[0.03] hover:border-blue-500/50 hover:bg-blue-500/5 cursor-pointer flex flex-col items-center justify-center gap-1 transition-all">
-              {tools(f)}
-              <div className="px-4 w-full text-center text-lg">{nameBox(f)}</div>
-              <span className="text-[10px] font-bold text-foreground/40">{f.sub} JUDUL</span>
-            </div>
-          ))}
+      {/* folders: details list or icon grid (small / medium / large), like Windows Explorer */}
+      {view === 'details' ? (
+        <div className="rounded-2xl border border-border/60 overflow-hidden">
+          <div className="grid grid-cols-[56px_1fr_160px_120px] items-center gap-3 px-3 py-2 text-[11px] uppercase tracking-wider text-foreground/40 border-b border-border/60 bg-foreground/[0.03]">
+            <span /><span>Nama</span><span>Isi</span><span />
+          </div>
+          {rows.map((f) => {
+            const sel = selectedChapter === f.path;
+            const asChapter = level === 'chapter' || f.isChapter;
+            return (
+              <div key={f.path} onClick={() => open(f)} className={`group grid grid-cols-[56px_1fr_160px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
+                <div className="w-12 h-12 rounded-md overflow-hidden"><Thumb dir={f.path} box="w-12 h-12" /></div>
+                <div className="min-w-0">
+                  {renaming === f.path ? nameBox(f) : <div className="text-sm font-semibold truncate">{f.name}</div>}
+                  {f.rel && <div className="text-[11px] text-foreground/40 truncate">{f.rel}</div>}
+                </div>
+                <div className="text-xs text-foreground/50">{asChapter ? `${f.panels} panel · ${f.pages} asli` : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}</div>
+                <div className="relative h-8">{tools(f, true)}</div>
+              </div>
+            );
+          })}
         </div>
-      )}
-
-      {/* judul / chapter cards (and search results) */}
-      {(level !== 'kategori' || results) && (
-        <div className={`grid gap-4 ${level === 'chapter' && !results ? 'grid-cols-2 md:grid-cols-3 lg:grid-cols-4' : 'grid-cols-3 md:grid-cols-4 lg:grid-cols-5'}`}>
+      ) : (
+        <div className={`grid ${GRID[view]}`}>
           {rows.map((f) => {
             const sel = selectedChapter === f.path;
             const asChapter = level === 'chapter' || f.isChapter;
@@ -146,20 +168,20 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
               <div key={f.path} onClick={() => open(f)} className={`group relative rounded-2xl overflow-hidden border-2 cursor-pointer transition-all ${sel ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-border hover:border-blue-500/40'}`}>
                 {tools(f)}
                 <Thumb dir={f.path} tall={!asChapter} />
-                <div className="p-3 space-y-0.5 bg-background">
+                <div className={`${view === 'small' ? 'p-2' : 'p-3'} space-y-0.5 bg-background`}>
                   {nameBox(f)}
                   <div className="text-[10px] font-bold text-foreground/40 uppercase tracking-widest truncate">
-                    {f.rel ? f.rel.split(/[\\/]/).slice(0, -1).join(' › ') || 'Kategori' : asChapter ? `${f.panels} panel · ${f.pages} halaman asli` : `${f.sub} chapter`}
+                    {f.rel ? f.rel.split(/[\\/]/).slice(0, -1).join(' › ') || 'Kategori' : asChapter ? `${f.panels} panel · ${f.pages} asli` : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}
                   </div>
                 </div>
               </div>
             );
           })}
-          {!rows.length && !results && (
-            <div className="col-span-full rounded-2xl border border-dashed border-border p-8 text-center text-sm text-foreground/50">
-              {level === 'judul' ? <>Belum ada judul. Klik <b>+ Judul</b> untuk menambah.</> : <>Belum ada chapter. Masukkan halaman di bawah: folder chapter dibuat otomatis.</>}
-            </div>
-          )}
+        </div>
+      )}
+      {!rows.length && !results && level !== 'kategori' && (
+        <div className="rounded-2xl border border-dashed border-border p-6 text-center text-sm text-foreground/50">
+          {level === 'judul' ? <>Belum ada judul. Klik <b>+ Judul</b> untuk menambah.</> : <>Belum ada chapter. Masukkan halaman di bawah: folder chapter dibuat otomatis.</>}
         </div>
       )}
       {level === 'kategori' && !results && !rows.length && (

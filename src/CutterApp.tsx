@@ -237,7 +237,7 @@ export default function CutterApp() {
   return (
     <div className="min-h-screen bg-background text-foreground">
       <Toaster position="top-center" richColors />
-      <header className="flex items-center gap-3 px-8 py-5 border-b border-border/50">
+      <header className="flex items-center gap-3 px-6 py-3 border-b border-border/50">
         <Scissors className="w-6 h-6 text-blue-400" />
         <h1 className="text-lg font-black tracking-tight">PanelFlow Potong</h1>
         <div className="ml-auto flex items-center gap-2 text-xs text-foreground/50">
@@ -246,7 +246,7 @@ export default function CutterApp() {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto p-8 grid md:grid-cols-[1fr_300px] gap-8">
+      <main className="w-full px-6 py-5 grid lg:grid-cols-[1fr_280px] gap-6">
         <section className="space-y-5">
           {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} />}
 
@@ -264,12 +264,12 @@ export default function CutterApp() {
           )}
 
           <label
-            className="block rounded-2xl border-2 border-dashed border-border hover:border-blue-500/60 p-10 text-center cursor-pointer transition-colors"
+            className="block rounded-2xl border-2 border-dashed border-border hover:border-blue-500/60 p-5 text-center cursor-pointer transition-colors"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}
           >
             <input type="file" multiple accept="image/*,application/pdf" className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
-            <Upload className="w-8 h-8 mx-auto mb-3 text-foreground/40" />
+            <Upload className="w-6 h-6 mx-auto mb-2 text-foreground/40" />
             <div className="font-bold">Tarik halaman komik ke sini, atau klik untuk memilih</div>
             <div className="text-xs text-foreground/50 mt-1">Gambar (PNG/JPG/WEBP) atau PDF. Urutan mengikuti nama file. Bisa juga tempel gambar dengan Ctrl+V.</div>
           </label>
@@ -339,7 +339,7 @@ export default function CutterApp() {
           {busy && <div className="text-sm text-blue-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />{busy}</div>}
         </section>
 
-        <aside className="space-y-4">
+        <aside className="space-y-3 text-[13px]">
           <div className="rounded-2xl border border-border/50 p-5 space-y-3 text-sm">
             <div className="font-bold flex items-center gap-2"><Brain className="w-4 h-4 text-emerald-400" />Belajar gaya potong</div>
             <div className="text-xs text-foreground/60 leading-relaxed">
