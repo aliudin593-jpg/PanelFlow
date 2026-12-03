@@ -1,6 +1,6 @@
 // Library: Kategori tiles -> Judul cards -> Chapter cards, all straight from the
 // folders in <PanelFlow>\Panels. Like the first PanelFlow library, but on disk.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { ChevronLeft, Plus, Trash2, Pencil, ExternalLink, ImageIcon, Search, X, Loader2, FolderOpen, List, Grid3X3, LayoutGrid, Square, Check, Film } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -48,9 +48,17 @@ interface Props {
 
 function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }) {
   const [url, setUrl] = useState<string | null | undefined>(undefined);
-  useEffect(() => { let live = true; desktop!.libraryThumb(dir).then((u) => { if (live) setUrl(u); }).catch(() => setUrl(null)); return () => { live = false; }; }, [dir]);
+  const [seen, setSeen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  // only load thumbnails that are on screen: a title with hundreds of chapters stays responsive
+  useEffect(() => {
+    const el = ref.current; if (!el) return;
+    const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { setSeen(true); io.disconnect(); } }, { rootMargin: '300px' });
+    io.observe(el); return () => io.disconnect();
+  }, []);
+  useEffect(() => { if (!seen) return; let live = true; desktop!.libraryThumb(dir).then((u) => { if (live) setUrl(u); }).catch(() => setUrl(null)); return () => { live = false; }; }, [dir, seen]);
   return (
-    <div className={`relative bg-foreground/5 overflow-hidden ${box ?? (tall ? 'aspect-[3/4]' : 'aspect-video')}`}>
+    <div ref={ref} className={`relative bg-foreground/5 overflow-hidden ${box ?? (tall ? 'aspect-[3/4]' : 'aspect-video')}`}>
       {url ? <img src={url} className="absolute inset-0 w-full h-full object-cover object-top" /> : (
         <div className="absolute inset-0 flex items-center justify-center text-foreground/15">{url === undefined ? <Loader2 className="w-6 h-6 animate-spin" /> : <ImageIcon className="w-10 h-10" />}</div>
       )}

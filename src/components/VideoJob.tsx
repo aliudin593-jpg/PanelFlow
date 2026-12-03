@@ -17,6 +17,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
   const [scripts, setScripts] = useState<Script[]>([]);
   const [tab, setTab] = useState(0);
   const [zoom, setZoom] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({});
   const kindRef = useRef<string>('full');
   const jobRef = useRef<{ chapters: string[]; merge: boolean; outName?: string } | null>(null);
@@ -42,20 +43,35 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
   useEffect(() => {
     if (!request) return;
     setPhase((p) => (p === 'running' || p === 'review' ? p : 'ask')); setMerge(request.length > 1); setMissing(null);
-    Promise.all(request.map((d) => desktop!.scriptGet(d).catch(() => null)))
+    Promise.all(request.map((d) => desktop!.scriptGet(d, { thumbs: false }).catch(() => null)))
       .then((all) => setMissing(all.reduce((n, sc) => n + (sc ? sc.items.filter((i) => !i.text).length : 1), 0)));
   }, [request]);
 
   async function openReview(chapters: string[]) {
-    const all = (await Promise.all(chapters.map((d) => desktop!.scriptGet(d).catch(() => null)))).filter(Boolean) as Script[];
+    // texts for every chapter now; panel pictures only for the tab being looked at (many chapters stay fast)
+    const all = (await Promise.all(chapters.map((d) => desktop!.scriptGet(d, { thumbs: false }).catch(() => null)))).filter(Boolean) as Script[];
     setScripts(all); setEdits({}); setTab(0); setPhase('review');
   }
+  const thumbsFor = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const sc = phase === 'review' ? scripts[tab] : null;
+    if (!sc || thumbsFor.current.has(sc.dir)) return;
+    thumbsFor.current.add(sc.dir);
+    desktop!.scriptGet(sc.dir).then((full) => {
+      const pic = Object.fromEntries(full.items.map((i) => [i.name, i.thumb]));
+      setScripts((cur) => cur.map((x) => (x.dir === sc.dir ? { ...x, items: x.items.map((i) => ({ ...i, thumb: pic[i.name] ?? null })) } : x)));
+    }).catch(() => {});
+  }, [phase, tab, scripts]);
+  useEffect(() => { if (phase !== 'review') thumbsFor.current = new Set(); }, [phase]);
 
   if (!request && phase === 'ask') return null;
   const names = (request || []).map((d) => d.split(/[\\/]/).slice(-2).join(' › '));
   const needClaude = (missing ?? 1) > 0;
 
   const start = async () => {
+    if (working) return;
+    setWorking(true);
+    setTimeout(() => setWorking(false), 1500);
     const job = { chapters: request!, merge, outName: outName.trim() || undefined };
     jobRef.current = job;
     localStorage.setItem(LS_REVIEW, review ? '1' : '0');
@@ -70,11 +86,13 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
     setEdits({});
   };
   const renderNow = async () => {
+    if (working) return;
+    setWorking(true);
     try {
       await saveEdits();
       const job = jobRef.current || { chapters: scripts.map((s) => s.dir), merge: scripts.length > 1 };
       await desktop!.renderRun(job);
-    } catch (e: any) { toast.error(e?.message || String(e)); }
+    } catch (e: any) { toast.error(e?.message || String(e)); } finally { setWorking(false); }
   };
 
   if (phase === 'review') {
@@ -113,7 +131,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
           <div className="flex items-center gap-2 px-6 py-4 border-t border-border/60">
             <span className="text-xs text-foreground/50">{empty ? `${empty} panel tanpa teks` : 'Semua panel punya teks'}</span>
             <Button variant="ghost" className="ml-auto" onClick={async () => { await saveEdits(); toast.success('Naskah disimpan'); }}>Simpan saja</Button>
-            <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={renderNow}><Film className="w-4 h-4 mr-1.5" />Simpan &amp; buat video</Button>
+            <Button className="bg-blue-600 hover:bg-blue-700 text-white" disabled={working} onClick={renderNow}><Film className="w-4 h-4 mr-1.5" />Simpan &amp; buat video</Button>
           </div>
         </div>
       </div>

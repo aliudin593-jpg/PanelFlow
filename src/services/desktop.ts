@@ -50,7 +50,7 @@ export interface DesktopApi {
   voicesSet(q: { titleDir: string; voice: string | null }): Promise<boolean>;
   agentStatus(): Promise<{ claude: string | null; running: boolean }>;
   agentRun(q: { chapters: string[]; merge: boolean; outName?: string; scriptOnly?: boolean }): Promise<{ id: number; chapters: string[] }>;
-  scriptGet(dir: string): Promise<{ dir: string; label: string; items: { name: string; thumb: string | null; text: string }[] }>;
+  scriptGet(dir: string, opts?: { thumbs?: boolean }): Promise<{ dir: string; label: string; items: { name: string; thumb: string | null; text: string }[] }>;
   scriptSave(q: { dir: string; texts: Record<string, string> }): Promise<number>;
   renderRun(q: { chapters: string[]; merge: boolean; outName?: string }): Promise<{ id: number; chapters: string[] }>;
   videosList(): Promise<{ name: string; path: string; size: number; mtime: number }[]>;

@@ -310,7 +310,13 @@ function registerIpc() {
   };
   const beep3 = () => { let n = 0; const t = setInterval(() => { shell.beep(); if (++n >= 3) clearInterval(t); }, 450); };
   ipcMain.handle('agent:status', () => ({ claude: findClaude(), running: !!agent }));
-  ipcMain.handle('agent:stop', () => { if (agent) { try { agent.stop?.(); agent.proc.kill(); } catch {} } return true; });
+  // stop the whole process tree: pf.cjs / claude start ffmpeg and VoiceStudio calls of their own
+  const killTree = (proc) => {
+    if (!proc || proc.exitCode != null) return;
+    if (process.platform === 'win32') { try { require('node:child_process').execFileSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); return; } catch { /* fall through */ } }
+    try { proc.kill(); } catch { /* gone */ }
+  };
+  ipcMain.handle('agent:stop', () => { if (agent) { agent.stop?.(); killTree(agent.proc); } return true; });
   ipcMain.handle('agent:run', (e, { chapters, merge, outName, scriptOnly }) => {
     if (agent) throw new Error('Masih ada pekerjaan yang berjalan.');
     const claude = findClaude();
@@ -377,8 +383,9 @@ function registerIpc() {
 
   // ---- naskah review: read / edit the narration per panel before audio + video are made
   const chapterParts = (dir) => path.relative(panelsRoot(), inside(dir)).split(/[\\/]+/).filter(Boolean);
-  ipcMain.handle('script:get', (_e, dir) => {
+  ipcMain.handle('script:get', (_e, dir, opts = {}) => {
     const full = inside(dir);
+    const wantThumbs = opts.thumbs !== false;
     const parts = chapterParts(full);
     const pdir = fs.existsSync(path.join(full, POT)) ? path.join(full, POT) : full;
     const tdir = path.join(root(), 'Teks', ...parts);
@@ -386,7 +393,7 @@ function registerIpc() {
       const name = f.replace(/\.[^.]+$/, '');
       const tf = path.join(tdir, name + '.txt');
       let thumb = null;
-      try { const img = nativeImage.createFromPath(path.join(pdir, f)); if (!img.isEmpty()) thumb = img.resize({ width: Math.min(900, img.getSize().width) }).toJPEG(85).toString('base64'); thumb = 'data:image/jpeg;base64,' + thumb; } catch { /* skip */ }
+      if (wantThumbs) try { const img = nativeImage.createFromPath(path.join(pdir, f)); if (!img.isEmpty()) thumb = img.resize({ width: Math.min(640, img.getSize().width) }).toJPEG(80).toString('base64'); thumb = 'data:image/jpeg;base64,' + thumb; } catch { /* skip */ }
       return { name, thumb, text: fs.existsSync(tf) ? fs.readFileSync(tf, 'utf8').trim() : '' };
     });
     return { dir: full, label: parts.slice(1).join(' › '), items };
