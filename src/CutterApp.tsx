@@ -13,6 +13,7 @@ import { learnFromFolders } from './services/folderLearning';
 import { LibraryView } from './components/LibraryView';
 import { VoicePicker } from './components/VoicePicker';
 import { VideoJob } from './components/VideoJob';
+import { VideosView } from './components/VideosView';
 import type { ExplorerListing } from './services/desktop';
 
 type Rects = { pageIndex: number; rects: { x: number; y: number; width: number; height: number }[] }[];
@@ -37,6 +38,9 @@ export default function CutterApp() {
   const [meta, setMeta] = useState<{ kategori: string; judul: string; chapter: string }>({ kategori: '', judul: '', chapter: '' });
   const [pages, setPages] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [page, setPage] = useState<'lib' | 'videos'>('lib');
+  // chapter progress badges change when a video job ends
+  useEffect(() => desktop?.onAgentEvent((ev) => { if (ev.type === 'end') setLibKey((k) => k + 1); }), []);
   const [cutting, setCutting] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [target, setTarget] = useState<{ chapterDir: string; panels: string; pages: string; existing: number } | null>(null);
@@ -159,13 +163,17 @@ export default function CutterApp() {
         if (c) panels.push(c);
       }
       if (!panels.length) { toast.error('Belum ada kotak potongan.'); return; }
-      setPending({ panels, rects: ordered, suggestions: meta.suggestions });
+      const next = { panels, rects: ordered, suggestions: meta.suggestions };
+      setPending(next);
+      // empty chapter: nothing to choose, save straight away (one click less)
+      if (target && !target.existing) { setBusy(null); await save(next); return; }
     } finally {
       setBusy(null);
     }
   };
 
-  const save = async () => {
+  const save = async (p: typeof pending = pending) => {
+    const pending = p;
     if (!pending || !target) return;
     setBusy('Menyimpan...');
     try {
@@ -243,6 +251,11 @@ export default function CutterApp() {
       <header className="flex items-center gap-3 px-6 py-3 border-b border-border/50">
         <Scissors className="w-6 h-6 text-blue-400" />
         <h1 className="text-lg font-black tracking-tight">PanelFlow Potong</h1>
+        <nav className="ml-4 flex gap-1 rounded-xl bg-foreground/5 p-1 text-sm">
+          {([['lib', 'Library'], ['videos', 'Video jadi']] as const).map(([k, t]) => (
+            <button key={k} onClick={() => setPage(k)} className={`px-3 py-1 rounded-lg font-semibold ${page === k ? 'bg-blue-600 text-white' : 'text-foreground/60 hover:text-foreground'}`}>{t}</button>
+          ))}
+        </nav>
         <div className="ml-auto flex items-center gap-2 text-xs text-foreground/50">
           <span title="Folder utama">{info?.root}</span>
           <Button size="sm" variant="ghost" onClick={async () => { if (await desktop!.chooseRoot()) refresh(); }}>Ganti</Button>
@@ -251,8 +264,10 @@ export default function CutterApp() {
 
       <main className="w-full px-6 py-5 grid lg:grid-cols-[1fr_280px] gap-6">
         <section className="space-y-5">
-          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} />}
           <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
+          {page === 'videos' && <VideosView />}
+          <div className={page === 'videos' ? 'hidden' : 'space-y-5'}>
+          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} />}
 
           {titleDir ? (
             <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">
@@ -330,7 +345,7 @@ export default function CutterApp() {
                 </div>
               )}
               <div className="flex gap-2">
-                <Button onClick={save} disabled={!!busy || !target} className="bg-blue-600 hover:bg-blue-700 text-white">Simpan</Button>
+                <Button onClick={() => save()} disabled={!!busy || !target} className="bg-blue-600 hover:bg-blue-700 text-white">Simpan</Button>
                 <Button variant="ghost" onClick={() => { setPending(null); setCutting(true); }}>Kembali memotong</Button>
               </div>
             </div>
@@ -341,6 +356,7 @@ export default function CutterApp() {
             Buka folder hasil setelah menyimpan
           </label>
 
+          </div>
           {busy && <div className="text-sm text-blue-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />{busy}</div>}
         </section>
 

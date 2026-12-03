@@ -135,12 +135,24 @@ function registerIpc() {
     return abs;
   };
   const isHelper = (n) => [POT, ASLI].map((x) => x.toLowerCase()).includes(String(n).toLowerCase());
+  /** How far a chapter got: narration texts, audio clips, finished video (paths as tools/pf.cjs writes them). */
+  const chapterRel = (full) => path.relative(panelsRoot(), full).split(/[\\/]+/).filter(Boolean);
+  const videoNameFor = (parts) => (parts.slice(1).join(' ') || parts[0] || '').replace(/[<>:"/\\|?*]+/g, '_');
+  const chapterStatus = (full, panels) => {
+    const parts = chapterRel(full);
+    const count = (dir, re) => { try { return fs.readdirSync(dir).filter((f) => re.test(f) && (!/\.txt$/i.test(f) || fs.statSync(path.join(dir, f)).size > 2)).length; } catch { return 0; } };
+    const texts = count(path.join(root(), 'Teks', ...parts), /^[^_].*\.txt$/i);
+    const audio = count(path.join(root(), 'Audio', ...parts), /\.(wav|mp3)$/i);
+    const vid = path.join(root(), 'Video', videoNameFor(parts) + '.mp4');
+    return { texts, audio, video: fs.existsSync(vid) ? vid : null, scriptDone: panels > 0 && texts >= panels };
+  };
   const folderInfo = (dir, name) => {
     const full = path.join(dir, name);
     const panels = images(path.join(full, POT)).length;
     const pages = images(path.join(full, ASLI)).length;
     const sub = subdirs(full).filter((n) => !isHelper(n)).length;
-    return { name, path: full, isChapter: fs.existsSync(path.join(full, POT)) || fs.existsSync(path.join(full, ASLI)), panels, pages, sub };
+    const isChapter = fs.existsSync(path.join(full, POT)) || fs.existsSync(path.join(full, ASLI));
+    return { name, path: full, isChapter, panels, pages, sub, ...(isChapter ? chapterStatus(full, panels) : {}) };
   };
   ipcMain.handle('explorer:list', (_e, dir) => {
     const base = panelsRoot();
@@ -298,8 +310,8 @@ function registerIpc() {
   };
   const beep3 = () => { let n = 0; const t = setInterval(() => { shell.beep(); if (++n >= 3) clearInterval(t); }, 450); };
   ipcMain.handle('agent:status', () => ({ claude: findClaude(), running: !!agent }));
-  ipcMain.handle('agent:stop', () => { if (agent) { try { agent.proc.kill(); } catch {} } return true; });
-  ipcMain.handle('agent:run', (e, { chapters, merge, outName }) => {
+  ipcMain.handle('agent:stop', () => { if (agent) { try { agent.stop?.(); agent.proc.kill(); } catch {} } return true; });
+  ipcMain.handle('agent:run', (e, { chapters, merge, outName, scriptOnly }) => {
     if (agent) throw new Error('Masih ada pekerjaan yang berjalan.');
     const claude = findClaude();
     if (!claude) throw new Error('Claude Code belum terpasang di laptop ini (perintah "claude" tidak ditemukan).');
@@ -314,9 +326,14 @@ function registerIpc() {
       '1. Untuk setiap chapter di atas yang naskahnya belum lengkap: jalankan alur "buat naskah" dari CLAUDE.md',
       '   (baca halaman asli di folder Asli, tulis Teks\\...\\NN.txt per panel, perbarui _codex.txt judulnya).',
       '   Chapter yang naskahnya sudah lengkap jangan ditulis ulang.',
-      `2. Lalu buat videonya dengan tools\\panelflow.cmd video ${merge && rels.length > 1 ? '(gabungkan semua chapter di atas jadi SATU video, urut seperti daftar)' : '(satu video per chapter)'}${outName ? ` dengan --out "${outName}"` : ''}.`,
-      '   Suara: jangan tanya, panelflow.cmd sudah memakai suara judul dari tools\\suara-judul.json.',
-      '3. Selesai: tulis ringkasan singkat (chapter apa saja, lokasi file video).',
+      ...(scriptOnly ? [
+        '2. HANYA naskah: jangan buat suara atau video (Dicky akan membaca dan mengedit naskahnya dulu di aplikasi).',
+        '3. Selesai: tulis ringkasan singkat (chapter apa saja yang naskahnya ditulis).',
+      ] : [
+        `2. Lalu buat videonya dengan tools\\panelflow.cmd video ${merge && rels.length > 1 ? '(gabungkan semua chapter di atas jadi SATU video, urut seperti daftar)' : '(satu video per chapter)'}${outName ? ` dengan --out "${outName}"` : ''}.`,
+        '   Suara: jangan tanya, panelflow.cmd sudah memakai suara judul dari tools\\suara-judul.json.',
+        '3. Selesai: tulis ringkasan singkat (chapter apa saja, lokasi file video).',
+      ]),
       'Jangan bertanya apa pun: tidak ada orang yang bisa menjawab. Kalau ada yang tidak bisa dikerjakan, tulis alasannya di ringkasan.',
     ].join('\n');
     const args = ['-p', '--output-format', 'stream-json', '--verbose',
@@ -329,7 +346,7 @@ function registerIpc() {
     const send = (ev) => { try { e.sender.send('agent:event', { id, ...ev }); } catch { /* window closed */ } };
     const logDir = path.join(root(), '.belajar-potong', 'logs'); fs.mkdirSync(logDir, { recursive: true });
     const logFile = path.join(logDir, `video-${id}.log`);
-    send({ type: 'start', chapters: rels, logFile });
+    send({ type: 'start', chapters: rels, logFile, kind: scriptOnly ? 'script' : 'full' });
     let buf = '';
     proc.stdout.on('data', (d) => {
       fs.appendFileSync(logFile, d);
@@ -356,6 +373,89 @@ function registerIpc() {
     proc.on('close', (code) => { agent = null; send({ type: 'end', code }); beep3(); });
     proc.stdin.write(prompt); proc.stdin.end();
     return { id, chapters: rels };
+  });
+
+  // ---- naskah review: read / edit the narration per panel before audio + video are made
+  const chapterParts = (dir) => path.relative(panelsRoot(), inside(dir)).split(/[\\/]+/).filter(Boolean);
+  ipcMain.handle('script:get', (_e, dir) => {
+    const full = inside(dir);
+    const parts = chapterParts(full);
+    const pdir = fs.existsSync(path.join(full, POT)) ? path.join(full, POT) : full;
+    const tdir = path.join(root(), 'Teks', ...parts);
+    const items = images(pdir).map((f) => {
+      const name = f.replace(/\.[^.]+$/, '');
+      const tf = path.join(tdir, name + '.txt');
+      let thumb = null;
+      try { const img = nativeImage.createFromPath(path.join(pdir, f)); if (!img.isEmpty()) thumb = img.resize({ width: 220 }).toDataURL(); } catch { /* skip */ }
+      return { name, thumb, text: fs.existsSync(tf) ? fs.readFileSync(tf, 'utf8').trim() : '' };
+    });
+    return { dir: full, label: parts.slice(1).join(' › '), items };
+  });
+  ipcMain.handle('script:save', (_e, { dir, texts }) => {
+    const tdir = path.join(root(), 'Teks', ...chapterParts(dir));
+    fs.mkdirSync(tdir, { recursive: true });
+    let n = 0;
+    for (const [name, text] of Object.entries(texts || {})) {
+      if (!/^[\w .()-]+$/.test(name)) continue;
+      fs.writeFileSync(path.join(tdir, name + '.txt'), String(text).trim() + '\n', 'utf8'); n++;
+    }
+    return n;
+  });
+  // ---- render only (no Claude needed): tools/pf.cjs video, run with the app's own Node runtime
+  ipcMain.handle('render:run', (e, { chapters, merge, outName }) => {
+    if (agent) throw new Error('Masih ada pekerjaan yang berjalan.');
+    const rels = (chapters || []).map((d) => chapterParts(d).join('/')).filter(Boolean);
+    if (!rels.length) throw new Error('Pilih chapter dulu.');
+    const pf = path.join(root(), 'tools', 'pf.cjs');
+    if (!fs.existsSync(pf)) throw new Error('tools\\pf.cjs tidak ditemukan.');
+    const jobs = merge || rels.length === 1 ? [[...rels, ...(outName ? ['--out', outName] : [])]] : rels.map((r) => [r]);
+    const id = Date.now();
+    const send = (ev) => { try { e.sender.send('agent:event', { id, ...ev }); } catch { /* window closed */ } };
+    const logDir = path.join(root(), '.belajar-potong', 'logs'); fs.mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, `render-${id}.log`);
+    send({ type: 'start', chapters: rels, logFile, kind: 'render' });
+    const outs = [];
+    let stopped = false;
+    const next = (i) => {
+      if (stopped || i >= jobs.length) {
+        agent = null;
+        const ok = !stopped && outs.length === jobs.length;
+        send({ type: 'result', ok, text: ok ? `Video selesai:\n${outs.join('\n')}` : stopped ? 'Dihentikan.' : 'Ada video yang gagal dibuat, lihat log di atas.' });
+        send({ type: 'end', code: ok ? 0 : 1 }); beep3(); return;
+      }
+      const proc = require('node:child_process').spawn(process.execPath, [pf, 'video', ...jobs[i]], { cwd: root(), windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+      agent = { proc, id, stop: () => { stopped = true; } };
+      const onData = (d) => {
+        fs.appendFileSync(logFile, d);
+        for (const line of d.toString().split(/\r?\n/)) {
+          const t = line.trim(); if (!t) continue;
+          const m = /^SELESAI: (.+?\.mp4)/.exec(t); if (m) outs.push(m[1]);
+          send({ type: /^GAGAL/.test(t) ? 'error' : 'text', text: t.slice(0, 300) });
+        }
+      };
+      proc.stdout.on('data', onData); proc.stderr.on('data', onData);
+      proc.on('error', (err) => send({ type: 'error', text: err.message }));
+      proc.on('close', () => next(i + 1));
+    };
+    next(0);
+    return { id, chapters: rels };
+  });
+  // ---- finished videos
+  const videoDir = () => path.join(root(), 'Video');
+  const insideVideo = (p) => { const r = path.resolve(p); if (!r.toLowerCase().startsWith(path.resolve(videoDir()).toLowerCase() + path.sep)) throw new Error('Di luar folder Video'); return r; };
+  ipcMain.handle('videos:list', () => {
+    const d = videoDir();
+    let files = [];
+    try { files = fs.readdirSync(d).filter((f) => /\.(mp4|mkv|mov|webm)$/i.test(f)); } catch { /* none yet */ }
+    return files.map((f) => { const st = fs.statSync(path.join(d, f)); return { name: f, path: path.join(d, f), size: st.size, mtime: st.mtimeMs }; }).sort((a, b) => b.mtime - a.mtime);
+  });
+  ipcMain.handle('videos:play', (_e, p) => shell.openPath(insideVideo(p)));
+  ipcMain.handle('videos:reveal', (_e, p) => { shell.showItemInFolder(insideVideo(p)); return true; });
+  ipcMain.handle('videos:trash', async (e, p) => {
+    const f = insideVideo(p);
+    const r = await dialog.showMessageBox(BrowserWindow.fromWebContents(e.sender), { type: 'warning', buttons: ['Hapus', 'Batal'], defaultId: 1, cancelId: 1, title: 'Hapus video', message: `Hapus "${path.basename(f)}"?`, detail: 'File dipindahkan ke Recycle Bin.' });
+    if (r.response !== 0) return false;
+    await shell.trashItem(f); return true;
   });
 
   ipcMain.handle('explorer:open', (_e, dir) => shell.openPath(inside(dir)));

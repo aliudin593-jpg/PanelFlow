@@ -2,14 +2,23 @@
 // (from the original pages), keeps the title codex, makes the voice and renders the video.
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Film, Loader2, X, Square, CheckCircle2, AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
+import { Film, Loader2, X, Square, CheckCircle2, AlertTriangle, ChevronDown, ChevronUp, FileText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { desktop } from '../services/desktop';
 
-type Ev = { type: string; text?: string; ok?: boolean; code?: number };
+type Ev = { type: string; text?: string; ok?: boolean; code?: number; kind?: string };
+type Script = { dir: string; label: string; items: { name: string; thumb: string | null; text: string }[] };
+const LS_REVIEW = 'pf-review-script';
 
 export function VideoJob({ request, onClose, videoDir }: { request: string[] | null; onClose: () => void; videoDir: string | null }) {
-  const [phase, setPhase] = useState<'ask' | 'running' | 'done'>('ask');
+  const [phase, setPhase] = useState<'ask' | 'running' | 'done' | 'review'>('ask');
+  const [review, setReview] = useState(() => localStorage.getItem(LS_REVIEW) !== '0');
+  const [missing, setMissing] = useState<number | null>(null);
+  const [scripts, setScripts] = useState<Script[]>([]);
+  const [tab, setTab] = useState(0);
+  const [edits, setEdits] = useState<Record<string, Record<string, string>>>({});
+  const kindRef = useRef<string>('full');
+  const jobRef = useRef<{ chapters: string[]; merge: boolean; outName?: string } | null>(null);
   const [merge, setMerge] = useState(true);
   const [outName, setOutName] = useState('');
   const [claude, setClaude] = useState<string | null | undefined>(undefined);
@@ -20,22 +29,94 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
 
   useEffect(() => { desktop!.agentStatus().then((s) => { setClaude(s.claude); if (s.running) setPhase('running'); }).catch(() => setClaude(null)); }, []);
   useEffect(() => desktop!.onAgentEvent((ev) => {
-    if (ev.type === 'start') { setPhase('running'); setEvents([]); setResult(null); return; }
+    if (ev.type === 'start') { kindRef.current = ev.kind || 'full'; setPhase('running'); setEvents([]); setResult(null); return; }
     if (ev.type === 'result') setResult({ ok: !!ev.ok, text: ev.text || '' });
-    if (ev.type === 'end') { setPhase('done'); setResult((r) => r || { ok: ev.code === 0, text: ev.code === 0 ? 'Selesai.' : `Berhenti (kode ${ev.code}).` }); }
+    if (ev.type === 'end') {
+      if (kindRef.current === 'script' && ev.code === 0 && jobRef.current) { openReview(jobRef.current.chapters); return; }
+      setPhase('done'); setResult((r) => r || { ok: ev.code === 0, text: ev.code === 0 ? 'Selesai.' : `Berhenti (kode ${ev.code}).` });
+    }
     setEvents((cur) => [...cur.slice(-300), ev]);
   }), []);
   useEffect(() => { logRef.current?.scrollTo({ top: logRef.current.scrollHeight }); }, [events]);
-  useEffect(() => { if (request) { setPhase((p) => (p === 'running' ? p : 'ask')); setMerge(request.length > 1); } }, [request]);
+  useEffect(() => {
+    if (!request) return;
+    setPhase((p) => (p === 'running' || p === 'review' ? p : 'ask')); setMerge(request.length > 1); setMissing(null);
+    Promise.all(request.map((d) => desktop!.scriptGet(d).catch(() => null)))
+      .then((all) => setMissing(all.reduce((n, sc) => n + (sc ? sc.items.filter((i) => !i.text).length : 1), 0)));
+  }, [request]);
 
-  if (!request && phase !== 'running' && phase !== 'done') return null;
+  async function openReview(chapters: string[]) {
+    const all = (await Promise.all(chapters.map((d) => desktop!.scriptGet(d).catch(() => null)))).filter(Boolean) as Script[];
+    setScripts(all); setEdits({}); setTab(0); setPhase('review');
+  }
+
+  if (!request && phase === 'ask') return null;
   const names = (request || []).map((d) => d.split(/[\\/]/).slice(-2).join(' › '));
+  const needClaude = (missing ?? 1) > 0;
 
   const start = async () => {
+    const job = { chapters: request!, merge, outName: outName.trim() || undefined };
+    jobRef.current = job;
+    localStorage.setItem(LS_REVIEW, review ? '1' : '0');
     try {
-      await desktop!.agentRun({ chapters: request!, merge, outName: outName.trim() || undefined });
+      if (!needClaude) { if (review) await openReview(job.chapters); else await desktop!.renderRun(job); }
+      else await desktop!.agentRun({ ...job, scriptOnly: review });
     } catch (e: any) { toast.error(e?.message || String(e)); }
   };
+
+  const saveEdits = async () => {
+    for (const sc of scripts) { const t = edits[sc.dir]; if (t && Object.keys(t).length) await desktop!.scriptSave({ dir: sc.dir, texts: t }); }
+    setEdits({});
+  };
+  const renderNow = async () => {
+    try {
+      await saveEdits();
+      const job = jobRef.current || { chapters: scripts.map((s) => s.dir), merge: scripts.length > 1 };
+      await desktop!.renderRun(job);
+    } catch (e: any) { toast.error(e?.message || String(e)); }
+  };
+
+  if (phase === 'review') {
+    const sc = scripts[tab];
+    const valFor = (dir: string, name: string, orig: string) => edits[dir]?.[name] ?? orig;
+    const val = (name: string, orig: string) => valFor(sc.dir, name, orig);
+    const empty = scripts.reduce((n, s) => n + s.items.filter((i) => !valFor(s.dir, i.name, i.text).trim()).length, 0);
+    return (
+      <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+        <div className="w-full max-w-6xl h-full max-h-[94vh] flex flex-col rounded-2xl border border-border bg-background">
+          <div className="flex items-center gap-3 px-6 py-4 border-b border-border/60">
+            <FileText className="w-5 h-5 text-blue-400" />
+            <div className="text-lg font-black">Cek naskah</div>
+            <div className="text-xs text-foreground/55">Edit kalimat yang kurang pas. Panel tanpa teks tampil tanpa suara.</div>
+            <button className="ml-auto h-8 w-8 rounded-md hover:bg-foreground/10 flex items-center justify-center" title="Tutup tanpa membuat video" onClick={async () => { await saveEdits(); setPhase('ask'); onClose(); }}><X className="w-4 h-4" /></button>
+          </div>
+          {scripts.length > 1 && (
+            <div className="flex gap-1 px-6 pt-3 overflow-x-auto">
+              {scripts.map((s, i) => <button key={s.dir} onClick={() => setTab(i)} className={`px-3 py-1.5 rounded-lg text-sm whitespace-nowrap ${i === tab ? 'bg-blue-600 text-white' : 'bg-foreground/5 hover:bg-foreground/10'}`}>{s.label}</button>)}
+            </div>
+          )}
+          <div className="flex-1 overflow-auto px-6 py-4 space-y-3">
+            {!sc ? <div className="text-sm text-foreground/50">Tidak ada naskah.</div> : sc.items.map((it) => (
+              <div key={it.name} className="flex gap-4 items-start">
+                <div className="w-28 shrink-0 rounded-lg overflow-hidden bg-foreground/5 relative">
+                  {it.thumb ? <img src={it.thumb} className="w-full" /> : <div className="h-20" />}
+                  <div className="absolute top-1 left-1 text-[10px] font-bold bg-black/70 text-white rounded px-1.5">{it.name}</div>
+                </div>
+                <textarea value={val(it.name, it.text)} rows={3}
+                  onChange={(e) => setEdits((cur) => ({ ...cur, [sc.dir]: { ...(cur[sc.dir] || {}), [it.name]: e.target.value } }))}
+                  className="flex-1 rounded-lg bg-foreground/5 border border-border px-3 py-2 text-sm leading-relaxed outline-none focus:border-blue-500 resize-y" placeholder="(tanpa narasi)" />
+              </div>
+            ))}
+          </div>
+          <div className="flex items-center gap-2 px-6 py-4 border-t border-border/60">
+            <span className="text-xs text-foreground/50">{empty ? `${empty} panel tanpa teks` : 'Semua panel punya teks'}</span>
+            <Button variant="ghost" className="ml-auto" onClick={async () => { await saveEdits(); toast.success('Naskah disimpan'); }}>Simpan saja</Button>
+            <Button className="bg-blue-600 hover:bg-blue-700 text-white" onClick={renderNow}><Film className="w-4 h-4 mr-1.5" />Simpan &amp; buat video</Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (phase === 'ask' && request) {
     return (
@@ -51,15 +132,17 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
           <label className="block text-sm space-y-1"><span className="text-foreground/60">Nama file video (boleh kosong)</span>
             <input value={outName} onChange={(e) => setOutName(e.target.value)} placeholder="otomatis dari judul dan chapter" className="w-full h-10 px-3 rounded-lg bg-foreground/5 border border-border outline-none focus:border-blue-500" />
           </label>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} />Cek naskah dulu sebelum suara dan video dibuat</label>
           <div className="text-xs text-foreground/55 leading-relaxed">
-            Claude di laptop ini membaca halaman asli, menulis naskah yang belum ada, memperbarui ingatan cerita judulnya,
-            membuat suara (suara judul ini) dan merender video ke folder <b>Video</b>. Memakai akun Claude kamu (tanpa API key),
-            jadi memakai kuota langganan. Bisa ditinggal; laptop berbunyi 3x saat selesai.
+            {missing === null ? 'Memeriksa naskah...' : needClaude
+              ? <>Ada {missing} panel yang belum punya naskah. Claude di laptop ini membaca halaman asli dan menulisnya (memakai kuota langganan Claude, tanpa API key){review ? ', lalu naskahnya ditampilkan untuk dicek.' : ', lalu langsung membuat suara dan video.'}</>
+              : <>Naskah semua chapter sudah lengkap{review ? ', jadi langsung ditampilkan untuk dicek.' : ', jadi langsung dibuat suara dan videonya (tidak memakai kuota Claude).'}</>}
+            {' '}Hasil masuk ke folder <b>Video</b>; laptop berbunyi 3x saat selesai.
           </div>
-          {claude === null && <div className="text-xs text-amber-400 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" />Claude Code belum ditemukan di laptop ini. Pasang dan login Claude Code dulu, atau minta lewat chat.</div>}
+          {claude === null && needClaude && <div className="text-xs text-amber-400 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" />Claude Code belum ditemukan di laptop ini. Pasang dan login Claude Code dulu, atau minta lewat chat.</div>}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>Batal</Button>
-            <Button className="bg-blue-600 hover:bg-blue-700 text-white" disabled={!claude} onClick={start}><Film className="w-4 h-4 mr-1.5" />Mulai</Button>
+            <Button className="bg-blue-600 hover:bg-blue-700 text-white" disabled={missing === null || (needClaude && !claude)} onClick={start}><Film className="w-4 h-4 mr-1.5" />Mulai</Button>
           </div>
         </div>
       </div>
@@ -71,7 +154,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
     <div className="fixed bottom-4 right-4 z-40 w-[460px] max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-background shadow-2xl">
       <div className="flex items-center gap-2 px-4 py-3 border-b border-border/60">
         {phase === 'running' ? <Loader2 className="w-4 h-4 animate-spin text-blue-400" /> : result?.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <AlertTriangle className="w-4 h-4 text-amber-400" />}
-        <b className="text-sm">{phase === 'running' ? 'Membuat video...' : result?.ok ? 'Video selesai' : 'Pekerjaan berhenti'}</b>
+        <b className="text-sm">{phase === 'running' ? (kindRef.current === 'script' ? 'Menulis naskah...' : 'Membuat video...') : result?.ok ? 'Video selesai' : 'Pekerjaan berhenti'}</b>
         <div className="ml-auto flex gap-1">
           <button className="h-7 w-7 rounded-md hover:bg-foreground/10 flex items-center justify-center" onClick={() => setOpen((o) => !o)}>{open ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}</button>
           {phase === 'running'

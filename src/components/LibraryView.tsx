@@ -10,6 +10,24 @@ export type LibraryLevel = 'kategori' | 'judul' | 'chapter';
 export type ViewMode = 'details' | 'small' | 'medium' | 'large';
 const LS_VIEW = 'pf-library-view';
 let rowsRef: ExplorerFolder[] = [];
+
+/** Progress of a chapter: cut -> script -> voice -> video. Green = done. */
+function Steps({ f }: { f: ExplorerFolder }) {
+  if (!f.isChapter) return null;
+  const pill = (label: string, done: boolean, part: boolean, title: string, onClick?: () => void) => (
+    <span key={label} title={title} onClick={onClick ? (e) => { e.stopPropagation(); onClick(); } : undefined}
+      className={`px-1.5 py-0.5 rounded text-[10px] font-bold normal-case tracking-normal ${done ? 'bg-emerald-500/15 text-emerald-500' : part ? 'bg-amber-500/15 text-amber-500' : 'bg-foreground/5 text-foreground/35'} ${onClick ? 'cursor-pointer hover:bg-emerald-500/35' : ''}`}>{label}</span>
+  );
+  const t = f.texts || 0, p = f.panels;
+  return (
+    <div className="flex flex-wrap gap-1">
+      {pill('Potong', p > 0, false, `${p} panel`)}
+      {pill('Naskah', !!f.scriptDone, t > 0, `${t}/${p} panel punya naskah`)}
+      {pill('Suara', p > 0 && (f.audio || 0) >= t && t > 0, (f.audio || 0) > 0, `${f.audio || 0} klip suara`)}
+      {pill('Video', !!f.video, false, f.video ? 'Klik untuk memutar' : 'Belum ada video', f.video ? () => desktop!.videoPlay(f.video!) : undefined)}
+    </div>
+  );
+}
 const GRID: Record<Exclude<ViewMode, 'details'>, string> = {
   small: 'grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-3',
   medium: 'grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-4',
@@ -207,20 +225,20 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
       {/* folders: details list or icon grid (small / medium / large), like Windows Explorer */}
       {view === 'details' ? (
         <div className="rounded-2xl border border-border/60 overflow-hidden">
-          <div className="grid grid-cols-[56px_1fr_160px_120px] items-center gap-3 px-3 py-2 text-[11px] uppercase tracking-wider text-foreground/40 border-b border-border/60 bg-foreground/[0.03]">
+          <div className="grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-2 text-[11px] uppercase tracking-wider text-foreground/40 border-b border-border/60 bg-foreground/[0.03]">
             <span /><span>Nama</span><span>Isi</span><span />
           </div>
           {rows.map((f, idx) => {
             const sel = selectedChapter === f.path || picked.includes(f.path);
             const asChapter = level === 'chapter' || f.isChapter;
             return (
-              <div key={f.path} onClick={(e) => click(e, f, idx)} className={`group grid grid-cols-[56px_1fr_160px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
+              <div key={f.path} onClick={(e) => click(e, f, idx)} className={`group grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
                 <div className="relative w-12 h-12 rounded-md overflow-hidden"><Thumb dir={f.path} box="w-12 h-12" />{box(f, idx, 'absolute top-0.5 left-0.5')}</div>
                 <div className="min-w-0">
                   {renaming === f.path ? nameBox(f) : <div className="text-sm font-semibold truncate">{f.name}</div>}
                   {f.rel && <div className="text-[11px] text-foreground/40 truncate">{f.rel}</div>}
                 </div>
-                <div className="text-xs text-foreground/50">{asChapter ? `${f.panels} panel · ${f.pages} asli` : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}</div>
+                <div className="text-xs text-foreground/50 space-y-1">{asChapter ? <><div>{f.panels} panel · {f.pages} asli</div><Steps f={f} /></> : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}</div>
                 <div className="relative h-8">{tools(f, true)}</div>
               </div>
             );
@@ -241,6 +259,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
                   <div className="text-[10px] font-bold text-foreground/40 uppercase tracking-widest truncate">
                     {f.rel ? f.rel.split(/[\\/]/).slice(0, -1).join(' › ') || 'Kategori' : asChapter ? `${f.panels} panel · ${f.pages} asli` : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}
                   </div>
+                  {view !== 'small' && <Steps f={f} />}
                 </div>
               </div>
             );
