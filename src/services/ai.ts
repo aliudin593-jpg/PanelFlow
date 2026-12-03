@@ -41,6 +41,12 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
 
 let current: AiSettings = { ...DEFAULT_AI_SETTINGS };
 
+// tokens used by the last script/metadata run (shown to the user)
+let usage = { input: 0, output: 0 };
+export function addUsage(input: number, output: number) { usage.input += input || 0; usage.output += output || 0; }
+export function resetUsage() { usage = { input: 0, output: 0 }; }
+export function getUsage() { return { ...usage }; }
+
 export function applyAiSettings(s: AiSettings) {
   current = s;
   gemini.setCustomGeminiApiKey(s.geminiKey);

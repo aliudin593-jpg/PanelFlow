@@ -60,6 +60,8 @@ export interface StyleProfile {
   score: number;         // learned cutter vs Dicky's cuts (0..1)
   params: Record<string, CutParams>; // by category, '*' = all
   scores: Record<string, { pages: number; score: number; baseline: number }>;
+  /** one entry per training run, oldest first: shows the cutter improving over time */
+  history?: { trainedAt: string; pages: number; score: number; baseline: number; suggestionAccuracy: number | null }[];
 }
 
 export const DEFAULT_PARAMS: CutParams = {
@@ -442,6 +444,12 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   }
   profile.score = profile.scores['*'].score;
   profile.baselineScore = profile.scores['*'].baseline;
+  const previous = await getStyleProfile();
+  const summary = await datasetSummary();
+  profile.history = [...(previous?.history || []), {
+    trainedAt: profile.trainedAt, pages: profile.pagesUsed, score: profile.score, baseline: profile.baselineScore,
+    suggestionAccuracy: summary.suggestionAccuracy,
+  }].slice(-100);
   await saveStyleProfile(profile);
   onProgress?.('Selesai', 1);
   return profile;
@@ -470,7 +478,8 @@ export async function getFewShotExamples(category: string | undefined, max = 3) 
 export async function datasetSummary() {
   const recs = await listCutRecords();
   const pages = latestPerPage(recs);
-  const corrected = recs.filter((r) => r.suggestion && r.editStats);
+  // last 30 pages that started from a suggestion: how close the suggestion was to the final cut
+  const corrected = recs.filter((r) => r.suggestion && r.editStats).slice(-30);
   const acceptance = corrected.length
     ? corrected.reduce((s, r) => s + pageScore(r.suggestion!.boxes, r.boxes), 0) / corrected.length
     : null;

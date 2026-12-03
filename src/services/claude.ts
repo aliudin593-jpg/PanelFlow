@@ -2,10 +2,12 @@
 // Text-to-speech stays on Gemini: Claude does not generate audio.
 import Anthropic from '@anthropic-ai/sdk';
 import { downscaleForAI } from './gemini';
+import { addUsage } from './ai';
 
 export const CLAUDE_MODELS = [
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (terbaik)' },
   { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (lebih murah)' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (paling hemat)' },
 ] as const;
 
 let apiKey = '';
@@ -27,11 +29,13 @@ async function askJson<T>(content: Anthropic.Beta.Messages.BetaContentBlockParam
     max_tokens: 16000,
     system,
     // on a safety decline, retry on the model Anthropic recommends instead of failing
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+    // Haiku has no server-side fallback; the others retry a safety decline on the recommended model
+    ...(model.startsWith('claude-haiku') ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const }),
+    // short captions need little reasoning: low effort keeps thinking tokens down
+    output_config: { effort: 'low', format: { type: 'json_schema', schema } },
     messages: [{ role: 'user', content }],
   });
+  addUsage(response.usage.input_tokens + (response.usage.cache_read_input_tokens || 0), response.usage.output_tokens);
   if (response.stop_reason === 'refusal') throw new Error('Claude menolak permintaan ini.');
   if (response.stop_reason === 'max_tokens') throw new Error('Jawaban Claude terpotong (terlalu panjang).');
   const text = response.content.flatMap(b => (b.type === 'text' ? [b.text] : [])).join('');
@@ -81,10 +85,10 @@ Keep the story continuous from panel to panel.${globalContext ? `\n\nBackground 
     const chunk = panels.slice(i, i + chunkSize);
     const content: Anthropic.Beta.Messages.BetaContentBlockParam[] = [];
     if (results.length) {
-      content.push({ type: 'text', text: `Story so far (narration of the previous panels):\n${results.slice(-6).map(r => r.script).join('\n')}` });
+      content.push({ type: 'text', text: `Story so far (narration of the previous panels):\n${results.slice(-3).map(r => r.script).join('\n')}` });
     }
     for (const p of chunk) {
-      const img = await downscaleForAI(p.imageUrl, 1024, 3072);
+      const img = await downscaleForAI(p.imageUrl, 640, 1024); // ~900 image tokens max per panel
       content.push({
         type: 'text',
         text: `Panel ID: ${p.id}\nRequired length: ${lengthInstruction(p.scriptLength || globalScriptLength)}${p.context ? `\nPanel context/lore: ${p.context}` : ''}${p.dialogue ? `\nDialogue on the page: ${p.dialogue}` : ''}`,

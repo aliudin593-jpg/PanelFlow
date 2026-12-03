@@ -71,7 +71,7 @@ import {
 import { Project, Panel, ComicChapter, Title, Category } from './types';
 import { fileToBase64, cropImage } from './services/imageProcessing';
 import { detectPanels, detectPanelsInMyStyle } from './services/gemini';
-import { generatePanelScripts, generateSocialMetadata, generateSpeech, ttsVoiceKey, loadAiSettings, DEFAULT_AI_SETTINGS, type AiSettings } from './services/ai';
+import { generatePanelScripts, generateSocialMetadata, generateSpeech, ttsVoiceKey, resetUsage, getUsage, loadAiSettings, DEFAULT_AI_SETTINGS, type AiSettings } from './services/ai';
 import { AiSettingsForm } from './components/AiSettingsForm';
 import { desktop } from './services/desktop';
 import { renderPanelFrame } from './services/frameRenderer';
@@ -911,7 +911,7 @@ export default function App() {
     setIsProcessing(true);
     try {
       const selectedPanels = currentChapter.panels.filter(p => selectedPanelIds.has(p.id));
-      console.log("Generating scripts for panels:", selectedPanels.map(p => p.id));
+      resetUsage();
       
       const globalContext = buildGlobalContext();
 
@@ -939,7 +939,7 @@ export default function App() {
           return c;
         })
       }));
-      toast.success('Scripts generated for selected panels!');
+      toast.success(`Naskah dibuat untuk panel terpilih${(() => { const u = getUsage(); return u.input + u.output ? ` (${(u.input + u.output).toLocaleString()} token)` : ''; })()}`);
       setSelectedPanelIds(new Set());
     } catch (error: any) {
       console.error("Bulk script error:", error?.message || error);
@@ -966,6 +966,7 @@ export default function App() {
     }
     setIsProcessing(true);
     try {
+      resetUsage();
       const metadata = await generateSocialMetadata(scripts, project.settings.language);
       setProject(prev => ({
         ...prev,
@@ -973,7 +974,7 @@ export default function App() {
           c.id === currentChapter.id ? { ...c, socialMetadata: metadata } : c
         )
       }));
-      toast.success("Social media metadata generated!");
+      toast.success(`Metadata dibuat${(() => { const u = getUsage(); return u.input + u.output ? ` (${(u.input + u.output).toLocaleString()} token)` : ''; })()}`);
     } catch (error: any) {
       console.error("Metadata generation error:", error);
       if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
@@ -992,12 +993,18 @@ export default function App() {
     if (!currentChapter) return;
     setIsProcessing(true);
     try {
-      console.log("Generating scripts for all panels in chapter:", currentChapter.id);
-      
+      // only panels without narration: never pay twice for the same panel
+      // (to rewrite a panel, select it and use Auto-Script Selected)
+      const todo = [...currentChapter.panels].sort((a, b) => a.order - b.order).filter(p => !p.script?.trim());
+      if (!todo.length) {
+        toast.info('Semua panel sudah punya naskah. Pilih panel lalu "Auto-Script Selected" untuk membuat ulang.');
+        return;
+      }
+      resetUsage();
       const globalContext = buildGlobalContext();
 
       const scripts = await generatePanelScripts(
-        currentChapter.panels.map(p => ({ id: p.id, imageUrl: p.imageUrl, dialogue: p.dialogue, context: p.context, scriptLength: p.scriptLength })),
+        todo.map(p => ({ id: p.id, imageUrl: p.imageUrl, dialogue: p.dialogue, context: p.context, scriptLength: p.scriptLength })),
         project.settings.language,
         globalContext,
         project.settings.scriptLength
@@ -1019,7 +1026,7 @@ export default function App() {
           return c;
         })
       }));
-      toast.success('Scripts generated successfully!');
+      toast.success(`Naskah dibuat untuk ${todo.length} panel${(() => { const u = getUsage(); return u.input + u.output ? ` (${(u.input + u.output).toLocaleString()} token)` : ''; })()}`);
     } catch (error: any) {
       console.error("Generate scripts error:", error?.message || error);
       if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
@@ -3476,6 +3483,16 @@ export default function App() {
                   <>
                     <div>Terakhir dilatih: {new Date(learnProfile.trainedAt).toLocaleString()} ({learnProfile.pagesUsed} halaman)</div>
                     <div>Kemiripan dengan potonganmu: <b>{Math.round(learnProfile.score * 100)}%</b> (sebelum belajar {Math.round(learnProfile.baselineScore * 100)}%)</div>
+                    {learnProfile.history && learnProfile.history.length > 1 && (
+                      <div className="pt-1">
+                        <div className="text-foreground/50 mb-1">Perkembangan (tiap pelatihan):</div>
+                        <div className="flex items-end gap-0.5 h-10">
+                          {learnProfile.history.slice(-30).map((h, i) => (
+                            <div key={i} title={`${new Date(h.trainedAt).toLocaleDateString()} · ${h.pages} halaman · ${Math.round(h.score * 100)}%`} className="flex-1 bg-emerald-500/70 rounded-sm" style={{ height: `${Math.max(4, h.score * 100)}%` }} />
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     <div className="text-foreground/50">Gaya khusus per kategori: {Object.keys(learnProfile.params).filter(k => k !== '*').join(', ') || 'belum (butuh minimal 8 halaman per kategori)'}</div>
                   </>
                 ) : <div className="text-foreground/50">Belum pernah dilatih.</div>}

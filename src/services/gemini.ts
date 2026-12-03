@@ -1,5 +1,6 @@
 
 import { GoogleGenAI, Type } from "@google/genai";
+import { addUsage } from "./ai";
 
 let customApiKey = "";
 
@@ -47,7 +48,7 @@ export async function generatePanelScripts(
   for (const chunk of chunks) {
     // Await downscaling concurrently for the chunk
     const optimizedChunk = await Promise.all(chunk.map(async p => {
-      const optimizedData = await downscaleForAI(p.imageUrl, 768);
+      const optimizedData = await downscaleForAI(p.imageUrl, 640, 1024);
       return { ...p, data: optimizedData.split(',')[1], mimeType: "image/jpeg" };
     }));
 
@@ -88,6 +89,7 @@ export async function generatePanelScripts(
         });
 
         const text = response.text;
+        addUsage(response.usageMetadata?.promptTokenCount || 0, response.usageMetadata?.candidatesTokenCount || 0);
         if (text) {
           try {
             const parsed = JSON.parse(text);
@@ -202,6 +204,7 @@ export async function generateSocialMetadata(
     });
 
     const text = response.text;
+    addUsage(response.usageMetadata?.promptTokenCount || 0, response.usageMetadata?.candidatesTokenCount || 0);
     if (!text) throw new Error("No response from AI for metadata.");
     
     try {

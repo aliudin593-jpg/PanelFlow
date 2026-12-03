@@ -1,6 +1,7 @@
 // Any OpenAI-compatible chat API (OpenAI, OpenRouter, Groq, DeepSeek,
 // Together, local Ollama / LM Studio, ...). Configure base URL, key, model.
 import { downscaleForAI } from './gemini';
+import { addUsage } from './ai';
 
 let cfg = { baseUrl: 'https://api.openai.com/v1', apiKey: '', model: 'gpt-4o-mini' };
 export function configureOpenAiCompat(c: Partial<typeof cfg>) {
@@ -20,6 +21,7 @@ async function chatJson<T>(system: string, content: any[]): Promise<T> {
   });
   if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 300)}`);
   const data = await res.json();
+  addUsage(data.usage?.prompt_tokens, data.usage?.completion_tokens);
   const text: string = data.choices?.[0]?.message?.content || '';
   const m = text.match(/\{[\s\S]*\}/);
   return JSON.parse(m ? m[0] : text) as T;
@@ -36,10 +38,10 @@ Reply ONLY with JSON: {"scripts":[{"id":"<panel id>","script":"..."}]}`;
   const results: { id: string; script: string }[] = [];
   for (let i = 0; i < panels.length; i += 4) {
     const content: any[] = [];
-    if (results.length) content.push({ type: 'text', text: `Story so far:\n${results.slice(-6).map(r => r.script).join('\n')}` });
+    if (results.length) content.push({ type: 'text', text: `Story so far:\n${results.slice(-3).map(r => r.script).join('\n')}` });
     for (const p of panels.slice(i, i + 4)) {
       content.push({ type: 'text', text: `Panel ID: ${p.id}\nRequired length: ${lengthInstruction(p.scriptLength || globalScriptLength)}${p.context ? `\nContext: ${p.context}` : ''}` });
-      content.push({ type: 'image_url', image_url: { url: await downscaleForAI(p.imageUrl, 1024, 3072) } });
+      content.push({ type: 'image_url', image_url: { url: await downscaleForAI(p.imageUrl, 640, 1024) } });
     }
     results.push(...(await chatJson<{ scripts: { id: string; script: string }[] }>(system, content)).scripts);
   }
