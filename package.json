@@ -14,7 +14,8 @@
     "desktop:build": "vite build && electron-builder --win --x64",
     "cuts:analyze": "node scripts/cut-style/analyze.mjs",
     "cuts:export-yolo": "node scripts/cut-style/export-yolo.mjs",
-    "test:video": "node scripts/test-video-render.mjs"
+    "test:video": "node scripts/test-video-render.mjs",
+    "desktop:folder": "vite build && electron-builder --win dir --x64"
   },
   "dependencies": {
     "ffmpeg-static": "^5.3.0"
@@ -74,19 +75,16 @@
       "electron/**/*",
       "package.json"
     ],
-    "asarUnpack": [
-      "node_modules/ffmpeg-static/**"
-    ],
     "win": {
       "target": [
         {
-          "target": "nsis",
+          "target": "dir",
           "arch": [
             "x64"
           ]
         },
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
@@ -106,6 +104,7 @@
     },
     "portable": {
       "artifactName": "PanelFlow-Portable-${version}.${ext}"
-    }
+    },
+    "asar": false
   }
 }

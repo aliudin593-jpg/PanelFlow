@@ -1033,6 +1033,45 @@ export default function App() {
     }
   };
 
+  // Desktop app: make narration audio for every panel into Audio/<Kategori>/<Judul>/<Chapter>/
+  const handleGenerateAudioDesktop = async () => {
+    if (!desktop || !currentChapter) return;
+    const panels = [...currentChapter.panels].sort((a, b) => a.order - b.order);
+    const voice = project.settings.globalVoiceId || 'Kore';
+    setIsProcessing(true);
+    setExportProgress(1);
+    let made = 0, reused = 0, failed = 0, firstError = '';
+    try {
+      await desktop.saveProject(project);
+      for (let i = 0; i < panels.length; i++) {
+        const script = panels[i].script?.trim();
+        if (script) {
+          const q = { chapterId: currentChapter.id, index: i, script: panels[i].script, voice };
+          if (await desktop.getAudio(q)) reused++;
+          else {
+            try {
+              const b64 = await generateSpeech(panels[i].script, voice);
+              await desktop.putAudio({ ...q, data: Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer });
+              made++;
+            } catch (e: any) {
+              failed++;
+              firstError ||= e?.message || String(e);
+              if (/429|RESOURCE_EXHAUSTED/.test(firstError)) break;
+            }
+          }
+        }
+        setExportProgress(Math.round(((i + 1) / panels.length) * 100));
+      }
+      await desktop.pruneAudio({ chapterId: currentChapter.id, count: panels.length });
+      if (failed) toast.error(`${failed} audio gagal: ${firstError.slice(0, 150)}`, { duration: 8000 });
+      else toast.success(`Audio siap: ${made} baru, ${reused} dipakai ulang`);
+      if (made || reused) desktop.openChapterFolder(currentChapter.id, 'Audio');
+    } finally {
+      setIsProcessing(false);
+      setExportProgress(0);
+    }
+  };
+
   // Desktop app: still frames + narration are rendered to MP4 by a local ffmpeg
   // (faster than real time, no browser recording, always MP4/H.264).
   const handleExportVideoDesktop = async () => {
@@ -1047,20 +1086,30 @@ export default function App() {
       const width = isVertical ? h : w, height = isVertical ? w : h;
       const audioCtx = new AudioContext();
       const panels = [...currentChapter.panels].sort((a, b) => a.order - b.order);
+      const voice = project.settings.globalVoiceId || 'Kore';
+      await desktop.saveProject(project); // make sure the chapter's folders exist before saving audio
       const segments: { frame: ArrayBuffer; audio?: ArrayBuffer; audioDuration?: number | null; minDuration?: number }[] = [];
+      const ttsFailures: string[] = [];
       toast.info('Membuat narasi dan frame...');
       for (let i = 0; i < panels.length; i++) {
         const panel = panels[i];
         let audio: ArrayBuffer | undefined, audioDuration: number | null = null;
         if (panel.script?.trim()) {
           try {
-            const b64 = await generateSpeech(panel.script, project.settings.globalVoiceId || undefined);
-            const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-            audio = bytes.buffer;
-            audioDuration = (await audioCtx.decodeAudioData(bytes.buffer.slice(0))).duration;
+            // reuse Audio/<...>/NNN.wav when the script and voice are unchanged
+            const q = { chapterId: currentChapter.id, index: i, script: panel.script, voice };
+            let buf = await desktop.getAudio(q);
+            if (!buf) {
+              const b64 = await generateSpeech(panel.script, voice);
+              buf = Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
+              await desktop.putAudio({ ...q, data: buf });
+            }
+            audio = buf;
+            audioDuration = (await audioCtx.decodeAudioData(buf.slice(0))).duration;
           } catch (e: any) {
             if (e?.message?.includes('429') || e?.message?.includes('RESOURCE_EXHAUSTED')) throw new Error('Kuota API Gemini habis. Tunggu beberapa menit lalu coba lagi.');
             console.error('TTS failed for panel', panel.id, e);
+            ttsFailures.push(e?.message || String(e));
           }
         }
         const frame = await renderPanelFrame(panel.imageUrl, { width, height, subtitle: panel.script });
@@ -1068,6 +1117,11 @@ export default function App() {
         setExportProgress(Math.round(((i + 1) / panels.length) * 50));
       }
       await audioCtx.close();
+      await desktop.pruneAudio({ chapterId: currentChapter.id, count: panels.length });
+      if (ttsFailures.length) {
+        toast.error(`Suara gagal dibuat untuk ${ttsFailures.length} panel (${ttsFailures[0].slice(0, 120)}). Cek Gemini API key di Pengaturan AI.`, { duration: 8000 });
+        if (ttsFailures.length === panels.filter(p => p.script?.trim()).length) throw new Error('Tidak ada suara yang berhasil dibuat.');
+      }
       let music: ArrayBuffer | undefined;
       if (project.settings.musicUrl) {
         try { music = await fetch(project.settings.musicUrl).then(r => r.arrayBuffer()); } catch (e) { console.error('Music load failed', e); }
@@ -2338,6 +2392,32 @@ export default function App() {
                                 <Wand2 className="w-3.5 h-3.5 mr-2" />
                                 Potong Gaya Saya
                               </Button>
+                              {desktop && (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    disabled={isProcessing}
+                                    onClick={handleGenerateAudioDesktop}
+                                    title="Buat suara narasi semua panel ke folder Audio"
+                                    className="text-foreground hover:bg-foreground/10 h-8 lg:h-9 font-bold text-[9px] lg:text-[10px] uppercase tracking-widest flex border border-transparent"
+                                  >
+                                    <Volume2 className="w-3.5 h-3.5 mr-2" />
+                                    Buat Audio
+                                  </Button>
+                                  {(['Panels', 'Text', 'Audio'] as const).map(tree => (
+                                    <Button
+                                      key={tree}
+                                      variant="ghost"
+                                      onClick={async () => { await desktop!.saveProject(project); desktop!.openChapterFolder(currentChapter.id, tree); }}
+                                      title={`Buka folder ${tree} chapter ini`}
+                                      className="text-foreground/70 hover:bg-foreground/10 h-8 lg:h-9 px-2 font-bold text-[9px] lg:text-[10px] uppercase tracking-widest flex border border-transparent"
+                                    >
+                                      <FolderOpen className="w-3.5 h-3.5 mr-1" />
+                                      {tree === 'Panels' ? 'Gambar' : tree === 'Text' ? 'Teks' : 'Audio'}
+                                    </Button>
+                                  ))}
+                                </>
+                              )}
                               <Button 
                                 variant="ghost" 
                                 onClick={() => {

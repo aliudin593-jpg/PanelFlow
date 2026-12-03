@@ -6,6 +6,7 @@ const os = require('node:os');
 const projectStore = require('./lib/projectStore.cjs');
 const cutDataset = require('./lib/cutDataset.cjs');
 const { renderVideo } = require('./lib/videoRender.cjs');
+const audioStore = require('./lib/audioStore.cjs');
 
 const isDev = !app.isPackaged && !!process.env.VITE_DEV_SERVER_URL;
 
@@ -26,14 +27,17 @@ function paths() {
   return {
     dataDir,
     projectDir: path.join(dataDir, 'project'),
+    panelsDir: path.join(dataDir, 'Panels'),
+    textDir: path.join(dataDir, 'Text'),
+    audioDir: path.join(dataDir, 'Audio'),
     datasetDir: path.join(dataDir, 'cut-dataset'),
-    exportsDir: path.join(dataDir, 'exports'),
+    exportsDir: path.join(dataDir, 'Videos'),
   };
 }
 
 function ffmpegPath() {
   // ffmpeg-static lives inside app.asar when packaged; the binary is unpacked next to it
-  return require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+  return require('ffmpeg-static').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
 }
 
 // ---------- window ----------
@@ -108,8 +112,26 @@ function registerIpc() {
   });
 
   // project
-  ipcMain.handle('project:load', () => projectStore.loadProject(paths().projectDir));
-  ipcMain.handle('project:save', (_e, project) => projectStore.saveProject(paths().projectDir, project));
+  ipcMain.handle('project:load', () => projectStore.loadProject(paths().dataDir));
+  ipcMain.handle('project:save', (_e, project) => projectStore.saveProject(paths().dataDir, project));
+  // open a chapter's folder in Explorer: tree = Panels | Text | Audio | Pages
+  ipcMain.handle('project:openChapterFolder', (_e, chapterId, tree) => {
+    const dataDir = paths().dataDir;
+    let dir = null;
+    try {
+      const index = JSON.parse(fs.readFileSync(path.join(dataDir, 'project', 'project.json'), 'utf8'));
+      const ch = (index.chapters || []).find((c) => c.id === chapterId);
+      if (ch?._dir) dir = path.join(dataDir, tree, ...ch._dir.split('/'));
+    } catch {}
+    if (!dir) return false;
+    fs.mkdirSync(dir, { recursive: true });
+    return shell.openPath(dir);
+  });
+
+  // narration audio cache in Audio/<Kategori>/<Judul>/<Chapter>/
+  ipcMain.handle('audio:get', (_e, q) => audioStore.getAudio(paths().dataDir, q));
+  ipcMain.handle('audio:put', (_e, q) => audioStore.putAudio(paths().dataDir, q));
+  ipcMain.handle('audio:prune', (_e, q) => audioStore.pruneAudio(paths().dataDir, q));
 
   // cut dataset (learning my cutting style)
   ipcMain.handle('cuts:record', (_e, records) => cutDataset.appendCutRecords(paths().datasetDir, records));

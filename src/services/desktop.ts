@@ -6,6 +6,9 @@ import type { CutRecord, StyleProfile } from './cutLearning';
 export interface DesktopPaths {
   dataDir: string;
   projectDir: string;
+  panelsDir: string;
+  textDir: string;
+  audioDir: string;
   datasetDir: string;
   exportsDir: string;
 }
@@ -32,7 +35,11 @@ export interface DesktopApi {
   getAiSettings(): Promise<Partial<import('./ai').AiSettings>>;
   setAiSettings(ai: import('./ai').AiSettings): Promise<boolean>;
   loadProject(): Promise<Project | null>;
-  saveProject(project: Project): Promise<{ assets: number }>;
+  saveProject(project: Project): Promise<{ chapters: number; assets: number }>;
+  openChapterFolder(chapterId: string, tree: 'Panels' | 'Text' | 'Audio' | 'Pages'): Promise<string | false>;
+  getAudio(q: { chapterId: string; index: number; script: string; voice: string }): Promise<ArrayBuffer | null>;
+  putAudio(q: { chapterId: string; index: number; script: string; voice: string; data: ArrayBuffer }): Promise<boolean>;
+  pruneAudio(q: { chapterId: string; count: number }): Promise<void>;
   recordCuts(records: (CutRecord & { pageDataUrl?: string })[]): Promise<number>;
   listCuts(): Promise<CutRecord[]>;
   cutStats(): Promise<any>;

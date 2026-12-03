@@ -9,7 +9,7 @@ PanelFlow jalan dalam dua bentuk dari kode yang sama:
 | | Website | Desktop (lokal) |
 |---|---|---|
 | Jalankan | `npm run dev` | `npm run desktop:dev` / installer `.exe` |
-| Simpan project | IndexedDB di browser | Folder `Documents/PanelFlow/project` |
+| Simpan project | IndexedDB di browser | Folder biasa di `Documents/PanelFlow` (lihat di bawah) |
 | Ekspor video | Rekam real-time di browser (WebM) | ffmpeg lokal, MP4 H.264, lebih cepat dari real-time |
 | Dataset potongan | IndexedDB | Folder `Documents/PanelFlow/cut-dataset` |
 | API key Gemini | Diketik tiap sesi | Disimpan terenkripsi (Windows) |
@@ -32,14 +32,40 @@ npm install
 npm run desktop:dev
 ```
 
-**Buat installer Windows** (jalankan di Windows):
+**Buat aplikasi Windows** (jalankan di Windows):
 
 ```bash
-npm run desktop:build
+npm run desktop:folder   # folder biasa: release/win-unpacked/PanelFlow.exe
+npm run desktop:build    # folder + installer PanelFlow-Setup-<versi>.exe
 ```
 
-Hasilnya di folder `release/`: `PanelFlow-Setup-<versi>.exe` (installer) dan
-`PanelFlow-Portable-<versi>.exe` (langsung jalan tanpa install).
+Aplikasinya berupa folder biasa (tidak dipadatkan ke satu file). Jalankan
+`PanelFlow.exe` di dalamnya, atau buat shortcut ke file itu.
+
+## Folder data
+
+Semua hasil kerja disimpan sebagai file biasa di `Documents\PanelFlow`, dengan
+susunan Kategori > Judul > Chapter yang sama di setiap folder:
+
+```
+Documents\PanelFlow\
+  Panels\Manga\<Judul>\<Chapter>\001.png, 002.png, ...   panel yang sudah dipotong, urut
+  Text\Manga\<Judul>\<Chapter>\001.txt, ...              naskah per panel
+                                 _naskah.txt               naskah satu chapter
+                                 _metadata.txt             judul, caption, hashtag
+  Audio\Manga\<Judul>\<Chapter>\001.wav, ...             suara narasi per panel
+  Pages\Manga\<Judul>\<Chapter>\page-001.png, ...        halaman komik asli
+  Videos\                                                hasil ekspor video
+  cut-dataset\                                           data belajar gaya potong
+  project\project.json                                   indeks (urutan, pengaturan)
+```
+
+Untuk membagikan satu chapter, cukup kirim foldernya. Kalau kamu mengedit
+`.txt` atau mengganti gambar panel di folder, aplikasi memakai versi itu saat
+dibuka lagi. Ganti nama chapter/judul di aplikasi akan ikut memindahkan
+foldernya. Di halaman chapter ada tombol **Gambar / Teks / Audio** untuk
+membuka foldernya, dan **Buat Audio** untuk membuat semua suara narasi ke
+folder Audio (suara yang naskahnya tidak berubah dipakai ulang).
 
 **Website:**
 
@@ -114,7 +140,8 @@ menyetel pemotong.
 electron/
   main.cjs              proses utama desktop (jendela, IPC, dialog)
   preload.cjs           API window.panelflow untuk React
-  lib/projectStore.cjs  simpan/muat project ke folder (gambar jadi file)
+  lib/projectStore.cjs  simpan/muat project sebagai folder Panels/Text/Pages
+  lib/audioStore.cjs    suara narasi per panel di folder Audio
   lib/cutDataset.cjs    dataset potongan, statistik, ekspor YOLO
   lib/videoRender.cjs   render MP4 dengan ffmpeg (transisi, narasi, musik)
 src/

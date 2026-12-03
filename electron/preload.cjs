@@ -13,6 +13,10 @@ contextBridge.exposeInMainWorld('panelflow', {
 
   loadProject: () => ipcRenderer.invoke('project:load'),
   saveProject: (project) => ipcRenderer.invoke('project:save', project),
+  openChapterFolder: (chapterId, tree) => ipcRenderer.invoke('project:openChapterFolder', chapterId, tree),
+  getAudio: (q) => ipcRenderer.invoke('audio:get', q),
+  putAudio: (q) => ipcRenderer.invoke('audio:put', q),
+  pruneAudio: (q) => ipcRenderer.invoke('audio:prune', q),
 
   recordCuts: (records) => ipcRenderer.invoke('cuts:record', records),
   listCuts: () => ipcRenderer.invoke('cuts:list'),
