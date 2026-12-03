@@ -2,7 +2,7 @@
   "voiceStudio": {
     "baseUrl": "http://127.0.0.1:3900/v1",
     "exePath": "C:\\Program Files\\VoiceStudio\\VoiceStudio.exe",
-    "voice": "",
+    "voice": "ca715c94",
     "model": "",
     "speed": 1
   },
