@@ -70,8 +70,8 @@ import {
 
 import { Project, Panel, ComicChapter, Title, Category } from './types';
 import { fileToBase64, cropImage } from './services/imageProcessing';
-import { detectPanels, detectPanelsInMyStyle, generateSpeech } from './services/gemini';
-import { generatePanelScripts, generateSocialMetadata, loadAiSettings, DEFAULT_AI_SETTINGS, type AiSettings } from './services/ai';
+import { detectPanels, detectPanelsInMyStyle } from './services/gemini';
+import { generatePanelScripts, generateSocialMetadata, generateSpeech, ttsVoiceKey, loadAiSettings, DEFAULT_AI_SETTINGS, type AiSettings } from './services/ai';
 import { AiSettingsForm } from './components/AiSettingsForm';
 import { desktop } from './services/desktop';
 import { renderPanelFrame } from './services/frameRenderer';
@@ -1037,7 +1037,7 @@ export default function App() {
   const handleGenerateAudioDesktop = async () => {
     if (!desktop || !currentChapter) return;
     const panels = [...currentChapter.panels].sort((a, b) => a.order - b.order);
-    const voice = project.settings.globalVoiceId || 'Kore';
+    const voice = ttsVoiceKey(project.settings.globalVoiceId);
     setIsProcessing(true);
     setExportProgress(1);
     let made = 0, reused = 0, failed = 0, firstError = '';
@@ -1050,7 +1050,7 @@ export default function App() {
           if (await desktop.getAudio(q)) reused++;
           else {
             try {
-              const b64 = await generateSpeech(panels[i].script, voice);
+              const b64 = await generateSpeech(panels[i].script, project.settings.globalVoiceId);
               await desktop.putAudio({ ...q, data: Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer });
               made++;
             } catch (e: any) {
@@ -1086,7 +1086,7 @@ export default function App() {
       const width = isVertical ? h : w, height = isVertical ? w : h;
       const audioCtx = new AudioContext();
       const panels = [...currentChapter.panels].sort((a, b) => a.order - b.order);
-      const voice = project.settings.globalVoiceId || 'Kore';
+      const voice = ttsVoiceKey(project.settings.globalVoiceId);
       await desktop.saveProject(project); // make sure the chapter's folders exist before saving audio
       const segments: { frame: ArrayBuffer; audio?: ArrayBuffer; audioDuration?: number | null; minDuration?: number }[] = [];
       const ttsFailures: string[] = [];
@@ -1100,7 +1100,7 @@ export default function App() {
             const q = { chapterId: currentChapter.id, index: i, script: panel.script, voice };
             let buf = await desktop.getAudio(q);
             if (!buf) {
-              const b64 = await generateSpeech(panel.script, voice);
+              const b64 = await generateSpeech(panel.script, project.settings.globalVoiceId);
               buf = Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
               await desktop.putAudio({ ...q, data: buf });
             }

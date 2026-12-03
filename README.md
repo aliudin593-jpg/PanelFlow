@@ -85,8 +85,11 @@ yang menulis naskah dan metadata:
   Groq, Ollama lokal, ...). Isi Base URL, API key, dan nama model yang bisa
   membaca gambar.
 
-Suara narasi (TTS) dan deteksi panel AI selalu memakai Gemini, jadi isi juga
-key Gemini kalau mau ekspor video bersuara. Key disimpan terenkripsi di aplikasi
+**Suara narasi** dibuat oleh **VoiceStudio** (aplikasi desktop, bawaan di versi
+desktop) atau Gemini TTS. Untuk VoiceStudio, PanelFlow memakai API lokalnya
+(Settings → VoiceStudio API, bawaan `http://127.0.0.1:3900`) dan membuka
+VoiceStudio otomatis kalau belum jalan. Tombol *Cek VoiceStudio* menampilkan
+daftar suara, *Tes Suara* memutar contoh. Deteksi panel AI tetap memakai Gemini. Key disimpan terenkripsi di aplikasi
 desktop (di website: localStorage browser).
 
 ## Belajar gaya potong kamu

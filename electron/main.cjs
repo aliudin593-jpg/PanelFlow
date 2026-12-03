@@ -7,6 +7,7 @@ const projectStore = require('./lib/projectStore.cjs');
 const cutDataset = require('./lib/cutDataset.cjs');
 const { renderVideo } = require('./lib/videoRender.cjs');
 const audioStore = require('./lib/audioStore.cjs');
+const voiceStudio = require('./lib/voiceStudio.cjs');
 
 const isDev = !app.isPackaged && !!process.env.VITE_DEV_SERVER_URL;
 
@@ -127,6 +128,11 @@ function registerIpc() {
     fs.mkdirSync(dir, { recursive: true });
     return shell.openPath(dir);
   });
+
+  // VoiceStudio (local TTS app)
+  ipcMain.handle('voicestudio:discover', (_e, cfg) => voiceStudio.discover(cfg));
+  ipcMain.handle('voicestudio:voices', (_e, cfg) => voiceStudio.listVoices(cfg));
+  ipcMain.handle('voicestudio:speak', (_e, req) => voiceStudio.speak(req));
 
   // narration audio cache in Audio/<Kategori>/<Judul>/<Chapter>/
   ipcMain.handle('audio:get', (_e, q) => audioStore.getAudio(paths().dataDir, q));

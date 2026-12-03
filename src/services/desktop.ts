@@ -37,6 +37,9 @@ export interface DesktopApi {
   loadProject(): Promise<Project | null>;
   saveProject(project: Project): Promise<{ chapters: number; assets: number }>;
   openChapterFolder(chapterId: string, tree: 'Panels' | 'Text' | 'Audio' | 'Pages'): Promise<string | false>;
+  voiceStudioDiscover(cfg: { baseUrl: string; exePath: string }): Promise<{ specUrl: string | null; speech: string[]; voices: string[]; models: string[] }>;
+  voiceStudioVoices(cfg: { baseUrl: string; exePath: string }): Promise<{ id: string; name: string }[]>;
+  voiceStudioSpeak(req: { baseUrl: string; exePath: string; model?: string; voice?: string; text: string; speed?: number }): Promise<ArrayBuffer>;
   getAudio(q: { chapterId: string; index: number; script: string; voice: string }): Promise<ArrayBuffer | null>;
   putAudio(q: { chapterId: string; index: number; script: string; voice: string; data: ArrayBuffer }): Promise<boolean>;
   pruneAudio(q: { chapterId: string; count: number }): Promise<void>;
