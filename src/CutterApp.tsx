@@ -270,7 +270,7 @@ export default function CutterApp() {
       <main className="max-w-5xl mx-auto p-8 grid md:grid-cols-[1fr_300px] gap-8">
         <section className="space-y-5">
           <div className="grid grid-cols-3 gap-3">
-            <label className="text-xs space-y-1"><span className="text-foreground/50 flex items-center justify-between">Kategori
+            <label className="text-xs space-y-1"><span className="h-4 text-foreground/50 flex items-center justify-between">Kategori
               {removable && newCat === null && <button type="button" className="text-foreground/40 hover:text-red-400" title="Hapus kategori ini dari daftar" onClick={(e) => { e.preventDefault(); removeCategory(kategori); }}>Hapus</button>}</span>
               {newCat === null ? (
                 <select className={field} value={kategori} onChange={(e) => { if (e.target.value === NEW) setNewCat(''); else setKategori(e.target.value); }}>
@@ -284,7 +284,7 @@ export default function CutterApp() {
                 </div>
               )}
             </label>
-            <label className="text-xs space-y-1"><span className="text-foreground/50">Judul</span>
+            <label className="text-xs space-y-1"><span className="block text-foreground/50">Judul</span>
               {titles.length > 0 && !newTitle ? (
                 <select className={field} value={titles.includes(judul) ? judul : ''} onChange={(e) => { if (e.target.value === NEW) { setNewTitle(true); setJudul(''); } else setJudul(e.target.value); }}>
                   <option value="" disabled>Pilih judul...</option>
@@ -298,7 +298,7 @@ export default function CutterApp() {
                 </div>
               )}
             </label>
-            <label className="text-xs space-y-1"><span className="text-foreground/50">Chapter</span>
+            <label className="text-xs space-y-1"><span className="block text-foreground/50">Chapter</span>
               <div className="flex gap-1">
                 <input className={field} value={chapter} onChange={(e) => setChapter(e.target.value)} />
                 <Button size="sm" variant="ghost" className="h-11 px-2" title="Chapter berikutnya" onClick={() => setChapter(nextChapterName(chapter))}>+1</Button>
