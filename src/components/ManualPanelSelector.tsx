@@ -1,5 +1,5 @@
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { Scissors, Check, X, Plus, ZoomIn, ZoomOut, Maximize, Move, ArrowsUpFromLine, Wand2, Sparkles, Loader2 } from 'lucide-react';
@@ -41,30 +41,78 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   const [isPanning, setIsPanning] = useState(false);
   const [resizingIndex, setResizingIndex] = useState<number | null>(null);
   const [resizeHandle, setResizeHandle] = useState<string | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
-  const [lastMousePos, setLastMousePos] = useState({ x: 0, y: 0 });
   const [fitMode, setFitMode] = useState<'screen' | 'width' | 'height'>('width');
-  
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight });
+  const [spaceHeld, setSpaceHeld] = useState(false);
+
   // undo / redo for the boxes of the current page
   const undoStack = useRef<Rect[][]>([]);
   const redoStack = useRef<Rect[][]>([]);
   const rectsRef = useRef<Rect[]>([]);
   rectsRef.current = currentPageRects;
+  const selectedRef = useRef<number | null>(null);
+  selectedRef.current = selectedIndex;
   const snapshot = () => { undoStack.current.push(rectsRef.current.map(r => ({ ...r }))); if (undoStack.current.length > 100) undoStack.current.shift(); redoStack.current = []; };
-  const undo = () => { const prev = undoStack.current.pop(); if (!prev) return; redoStack.current.push(rectsRef.current); setCurrentPageRects(prev); };
-  const redo = () => { const next = redoStack.current.pop(); if (!next) return; undoStack.current.push(rectsRef.current); setCurrentPageRects(next); };
+  const undo = () => { const prev = undoStack.current.pop(); if (!prev) return; redoStack.current.push(rectsRef.current); setCurrentPageRects(prev); setSelectedIndex(null); };
+  const redo = () => { const next = redoStack.current.pop(); if (!next) return; undoStack.current.push(rectsRef.current); setCurrentPageRects(next); setSelectedIndex(null); };
 
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const lastClient = useRef<{ x: number; y: number } | null>(null);
+  const panStart = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
+  const zoomAnchor = useRef<{ fx: number; fy: number; cx: number; cy: number } | null>(null);
+
+  // space for the header (top) and the floating bottom bar, so the image is never hidden under them
+  const PAD_TOP = 112;
+  const PAD_BOTTOM = 150;
+  const PAD_SIDE = 32;
 
   useEffect(() => {
     const existing = allRects.find(r => r.pageIndex === currentPageIndex);
     setCurrentPageRects(existing ? existing.rects : []);
     undoStack.current = []; redoStack.current = [];
+    setSelectedIndex(null);
     setZoom(1);
-    setPan({ x: 0, y: 0 });
+    if (containerRef.current) { containerRef.current.scrollTop = 0; containerRef.current.scrollLeft = 0; }
   }, [currentPageIndex, allRects]);
+
+  useEffect(() => { setNatural(null); }, [currentPageIndex]);
+
+  // a text field of the previous screen may still have focus: then Delete / arrows would not reach us
+  useEffect(() => { (document.activeElement as HTMLElement | null)?.blur?.(); }, []);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setViewport({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // displayed size of the page (real layout size, so the area can scroll)
+  const ratio = natural ? natural.h / natural.w : 1.4;
+  const availW = Math.max(200, viewport.w - PAD_SIDE * 2);
+  const availH = Math.max(200, viewport.h - PAD_TOP - PAD_BOTTOM);
+  const baseW = fitMode === 'width' ? Math.min(availW, 1200)
+    : fitMode === 'height' ? availH / ratio
+    : Math.min(availW, availH / ratio);
+  const dispW = Math.round(baseW * zoom);
+  const dispH = Math.round(dispW * ratio);
+
+  // keep the point under the mouse fixed when zooming with Ctrl + wheel
+  useLayoutEffect(() => {
+    const a = zoomAnchor.current;
+    const el = containerRef.current;
+    const img = imgRef.current;
+    if (!a || !el || !img) return;
+    zoomAnchor.current = null;
+    const r = img.getBoundingClientRect();
+    el.scrollLeft += r.left + a.fx * r.width - a.cx;
+    el.scrollTop += r.top + a.fy * r.height - a.cy;
+  }, [dispW]);
 
   const saveCurrentPageRects = () => {
     setAllRects(prev => {
@@ -90,46 +138,59 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     }
   };
 
-  const getNormalizedCoords = (e: React.MouseEvent | MouseEvent) => {
+  const getNormalizedCoords = (p: { clientX: number; clientY: number }) => {
     if (!imgRef.current) return null;
     const rect = imgRef.current.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * 1000;
-    const y = ((e.clientY - rect.top) / rect.height) * 1000;
+    const x = ((p.clientX - rect.left) / rect.width) * 1000;
+    const y = ((p.clientY - rect.top) / rect.height) * 1000;
     return { x: Math.max(0, Math.min(1000, x)), y: Math.max(0, Math.min(1000, y)) };
   };
 
+  const startPan = (e: React.MouseEvent) => {
+    const el = containerRef.current;
+    if (!el) return;
+    setIsPanning(true);
+    panStart.current = { x: e.clientX, y: e.clientY, sl: el.scrollLeft, st: el.scrollTop };
+  };
+
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (e.button === 1 || e.altKey) {
-      setIsPanning(true);
-      setLastMousePos({ x: e.clientX, y: e.clientY });
+    if (e.button === 2) return;
+    if (e.button === 1 || e.altKey || spaceHeld) {
+      e.preventDefault(); // stop the browser's own middle-click autoscroll
+      startPan(e);
       return;
     }
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-remove]')) return; // the ✕ button handles itself
 
     const coords = getNormalizedCoords(e);
     if (!coords) return;
+    lastClient.current = { x: e.clientX, y: e.clientY };
 
-    const target = e.target as HTMLElement;
     if (target.dataset.handle && target.dataset.index !== undefined) {
       snapshot();
+      setSelectedIndex(parseInt(target.dataset.index));
       setResizingIndex(parseInt(target.dataset.index));
       setResizeHandle(target.dataset.handle);
       return;
     }
 
+    // clicking inside a box selects it (a drag still draws a new box)
+    const box = target.closest('[data-box]') as HTMLElement | null;
+    setSelectedIndex(box ? parseInt(box.dataset.box!) : null);
+
     setIsDrawing(true);
     setCurrentRect({ x: coords.x, y: coords.y, width: 0, height: 0 });
   };
 
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (isPanning) {
-      const dx = e.clientX - lastMousePos.x;
-      const dy = e.clientY - lastMousePos.y;
-      setPan(prev => ({ x: prev.x + dx, y: prev.y + dy }));
-      setLastMousePos({ x: e.clientX, y: e.clientY });
+  const applyMove = (p: { clientX: number; clientY: number }) => {
+    if (isPanning && panStart.current && containerRef.current) {
+      containerRef.current.scrollLeft = panStart.current.sl - (p.clientX - panStart.current.x);
+      containerRef.current.scrollTop = panStart.current.st - (p.clientY - panStart.current.y);
       return;
     }
 
-    const coords = getNormalizedCoords(e);
+    const coords = getNormalizedCoords(p);
     if (!coords) return;
 
     if (resizingIndex !== null && resizeHandle) {
@@ -166,6 +227,16 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
 
   const handleMouseUp = () => {
     setIsPanning(false);
+    panStart.current = null;
+    lastClient.current = null;
+    if (resizingIndex !== null) {
+      // keep boxes with positive size after dragging a corner past the opposite one
+      setCurrentPageRects(prev => prev.map(r => ({
+        x: r.width < 0 ? r.x + r.width : r.x,
+        y: r.height < 0 ? r.y + r.height : r.y,
+        width: Math.abs(r.width), height: Math.abs(r.height), ...(r.id ? { id: r.id } : {})
+      })));
+    }
     setResizingIndex(null);
     setResizeHandle(null);
 
@@ -181,71 +252,83 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
       };
       snapshot();
       setCurrentPageRects([...currentPageRects, normalized]);
+      setSelectedIndex(currentPageRects.length);
     }
     setCurrentRect(null);
   };
 
+  // listen on the window while dragging, so moving over the bars or outside the window does not break the drag
+  const moveRef = useRef(applyMove); moveRef.current = applyMove;
+  const upRef = useRef(handleMouseUp); upRef.current = handleMouseUp;
+  const dragging = isPanning || isDrawing || resizingIndex !== null;
+  useEffect(() => {
+    if (!dragging) return;
+    const mv = (e: MouseEvent) => { lastClient.current = { x: e.clientX, y: e.clientY }; moveRef.current(e); };
+    const up = () => upRef.current();
+    window.addEventListener('mousemove', mv);
+    window.addEventListener('mouseup', up);
+    return () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
+  }, [dragging]);
+
+  // auto-scroll while drawing / resizing a box near the top or bottom (or sides) of the work area
+  const boxDrag = isDrawing || resizingIndex !== null;
+  useEffect(() => {
+    if (!boxDrag) return;
+    let raf = 0;
+    const tick = () => {
+      const el = containerRef.current;
+      const p = lastClient.current;
+      if (el && p) {
+        const r = el.getBoundingClientRect();
+        const zoneTop = r.top + PAD_TOP;
+        const zoneBottom = r.bottom - PAD_BOTTOM + 30;
+        let dy = 0, dx = 0;
+        if (p.y < zoneTop) dy = -Math.min(30, 4 + (zoneTop - p.y) / 4);
+        else if (p.y > zoneBottom) dy = Math.min(30, 4 + (p.y - zoneBottom) / 4);
+        if (p.x < r.left + 40) dx = -12; else if (p.x > r.right - 40) dx = 12;
+        if (dy || dx) {
+          const before = { t: el.scrollTop, l: el.scrollLeft };
+          el.scrollTop += dy; el.scrollLeft += dx;
+          if (el.scrollTop !== before.t || el.scrollLeft !== before.l) moveRef.current({ clientX: p.x, clientY: p.y });
+        }
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [boxDrag]);
+
+  // Ctrl + wheel zooms around the mouse; a plain wheel scrolls normally (Shift + wheel = sideways)
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-
     const handleWheelNative = (e: WheelEvent) => {
-      if (e.ctrlKey) {
-        e.preventDefault();
-        const factor = e.deltaY > 0 ? 0.9 : 1.1;
-        
-        const container = containerRef.current;
-        if (!container) return;
-        
-        const rect = container.getBoundingClientRect();
-        const mouseX = e.clientX - rect.left;
-        const mouseY = e.clientY - rect.top;
-        const centerX = rect.width / 2;
-        const centerY = rect.height / 2;
-
-        setZoom(prevZoom => {
-          const nextZoom = Math.max(0.1, Math.min(10, prevZoom * factor));
-          
-          // Adjust pan to keep the point under the mouse fixed
-          // Formula for transform-origin: center center
-          setPan(prevPan => ({
-            x: prevPan.x + (prevZoom - nextZoom) * (mouseX - centerX),
-            y: prevPan.y + (prevZoom - nextZoom) * (mouseY - centerY)
-          }));
-          
-          return nextZoom;
-        });
-      } else {
-        // Allow panning in all modes
-        e.preventDefault();
-        setPan(prev => ({
-          x: prev.x - e.deltaX,
-          y: prev.y - e.deltaY
-        }));
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      const img = imgRef.current;
+      if (img) {
+        const r = img.getBoundingClientRect();
+        zoomAnchor.current = { fx: (e.clientX - r.left) / r.width, fy: (e.clientY - r.top) / r.height, cx: e.clientX, cy: e.clientY };
       }
+      const factor = e.deltaY > 0 ? 0.9 : 1.1;
+      setZoom(z => Math.max(0.2, Math.min(6, z * factor)));
     };
-
     container.addEventListener('wheel', handleWheelNative, { passive: false });
     return () => container.removeEventListener('wheel', handleWheelNative);
-  }, [zoom, fitMode]);
+  }, []);
 
   const handleZoom = (delta: number) => {
-    setZoom(prev => {
-      const next = Math.max(0.1, Math.min(10, prev + delta));
-      return next;
-    });
+    setZoom(prev => Math.max(0.2, Math.min(6, prev + delta)));
   };
 
   const resetZoom = () => {
     setZoom(1);
-    setPan({ x: 0, y: 0 });
     setFitMode('screen');
   };
 
   const toggleFitMode = (mode: 'screen' | 'width' | 'height') => {
     setFitMode(mode);
     setZoom(1);
-    setPan({ x: 0, y: 0 });
   };
 
   const runSuggest = async (source: 'local-style' | 'gemini-style') => {
@@ -279,24 +362,38 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   };
 
   // keyboard: Ctrl+Z / Ctrl+Y undo-redo, Enter or -> next page, <- previous page,
-  // Delete / Backspace removes the last box, G = "Gaya Saya", +/- zoom, 0 = fit
+  // Delete / Backspace removes the selected box (or the last one), Esc deselects,
+  // G = "Gaya Saya", +/- zoom, 0 = fit, Home/End = top/bottom of the page, hold Space + drag = move the view
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
       const k = e.key.toLowerCase();
+      if (k === ' ') { e.preventDefault(); setSpaceHeld(true); return; }
       if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
       else if (k === 'enter' || k === 'arrowright' || k === 'pagedown') { e.preventDefault(); handleNextRef.current(); }
       else if (k === 'arrowleft' || k === 'pageup') { e.preventDefault(); handlePrevRef.current(); }
-      else if ((k === 'delete' || k === 'backspace') && rectsRef.current.length) { e.preventDefault(); snapshot(); setCurrentPageRects(rectsRef.current.slice(0, -1)); }
+      else if ((k === 'delete' || k === 'backspace') && rectsRef.current.length) {
+        e.preventDefault();
+        const sel = selectedRef.current;
+        const idx = sel !== null && sel < rectsRef.current.length ? sel : rectsRef.current.length - 1;
+        removeRectRef.current(idx);
+      }
+      else if (k === 'escape') setSelectedIndex(null);
+      else if (k === 'home') { e.preventDefault(); containerRef.current?.scrollTo({ top: 0, behavior: 'smooth' }); }
+      else if (k === 'end') { e.preventDefault(); const c = containerRef.current; c?.scrollTo({ top: c.scrollHeight, behavior: 'smooth' }); }
       else if (k === 'g' && onSuggest) { e.preventDefault(); runSuggestRef.current('local-style'); }
-      else if (k === '+' || k === '=') setZoom(z => Math.min(5, z * 1.2));
+      else if (k === '+' || k === '=') setZoom(z => Math.min(6, z * 1.2));
       else if (k === '-') setZoom(z => Math.max(0.2, z / 1.2));
-      else if (k === '0') { setZoom(1); setPan({ x: 0, y: 0 }); }
+      else if (k === '0') setZoom(1);
     };
+    const onKeyUp = (e: KeyboardEvent) => { if (e.key === ' ') setSpaceHeld(false); };
+    const onBlur = () => setSpaceHeld(false);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); };
   }, []);
   const handleNextRef = useRef(handleNext); handleNextRef.current = handleNext;
   const handlePrevRef = useRef(handlePrev); handlePrevRef.current = handlePrev;
@@ -304,44 +401,52 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
 
   const removeRect = (index: number) => {
     snapshot();
-    setCurrentPageRects(currentPageRects.filter((_, i) => i !== index));
+    setCurrentPageRects(rectsRef.current.filter((_, i) => i !== index));
+    setSelectedIndex(null);
   };
+  const removeRectRef = useRef(removeRect); removeRectRef.current = removeRect;
 
   return (
     <div className="relative h-screen w-screen bg-[#020617] overflow-hidden group/workspace">
-      {/* Main Workspace - Truly Full Screen */}
+      <style>{`
+        .pf-scroll::-webkit-scrollbar { width: 14px; height: 14px; }
+        .pf-scroll::-webkit-scrollbar-track { background: rgba(255,255,255,0.04); }
+        .pf-scroll::-webkit-scrollbar-thumb { background: rgba(96,165,250,0.45); border-radius: 8px; border: 3px solid transparent; background-clip: padding-box; }
+        .pf-scroll::-webkit-scrollbar-thumb:hover { background: rgba(96,165,250,0.75); background-clip: padding-box; border: 3px solid transparent; }
+        .pf-scroll::-webkit-scrollbar-corner { background: transparent; }
+      `}</style>
+      {/* Main Workspace - scrollable */}
       <main 
         ref={containerRef}
-        className="absolute inset-0 bg-black/40 select-none z-0 overflow-hidden"
+        className="pf-scroll absolute inset-0 bg-black/40 select-none z-0 overflow-auto"
         onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
         onContextMenu={(e) => e.preventDefault()}
-        style={{ cursor: isPanning ? 'grabbing' : (resizingIndex !== null ? 'nwse-resize' : 'crosshair') }}
+        style={{ cursor: isPanning ? 'grabbing' : spaceHeld ? 'grab' : (resizingIndex !== null ? 'nwse-resize' : 'crosshair') }}
       >
-        <div 
-          className="absolute inset-0 flex items-center justify-center pointer-events-none"
-          style={{ 
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-            transformOrigin: 'center center'
-          }}
+        <div
+          className="flex justify-center items-start"
+          style={{ minWidth: '100%', width: dispW + PAD_SIDE * 2, padding: `${PAD_TOP}px ${PAD_SIDE}px ${PAD_BOTTOM}px` }}
         >
-          <div className="relative shadow-[0_0_100px_rgba(0,0,0,0.5)] bg-white/5 pointer-events-auto">
+          <div
+            className="relative shadow-[0_0_100px_rgba(0,0,0,0.5)] bg-white/5 shrink-0"
+            style={{ width: dispW, height: natural ? dispH : undefined }}
+          >
             <img 
               ref={imgRef}
               src={images[currentPageIndex]} 
-              className={`
-                pointer-events-none block
-                ${fitMode === 'width' ? 'w-[1200px] h-auto' : (fitMode === 'height' ? 'h-[90vh] w-auto' : 'max-w-[90vw] max-h-[90vh] object-contain')}
-              `}
+              onLoad={(e) => { const t = e.currentTarget; if (t.naturalWidth) setNatural({ w: t.naturalWidth, h: t.naturalHeight }); }}
+              draggable={false}
+              className="pointer-events-none block w-full h-auto"
               alt="Comic Page"
             />
             
-            {currentPageRects.map((rect, i) => (
+            {currentPageRects.map((rect, i) => {
+              const sel = selectedIndex === i;
+              return (
               <div 
                 key={i}
-                className="absolute border-2 border-blue-500 bg-blue-500/20 group z-10"
+                data-box={i}
+                className={`absolute border-2 group z-10 ${sel ? 'border-amber-400 bg-amber-400/20' : 'border-blue-500 bg-blue-500/20'}`}
                 style={{
                   left: `${rect.x / 10}%`,
                   top: `${rect.y / 10}%`,
@@ -349,27 +454,30 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
                   height: `${rect.height / 10}%`
                 }}
               >
-                <div className="absolute -top-3 -left-3 w-6 h-6 bg-blue-600 rounded-full flex items-center justify-center text-[10px] font-bold text-white shadow-lg scale-75 origin-top-left">
+                <div className={`absolute -top-3 -left-3 w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold text-white shadow-lg scale-75 origin-top-left pointer-events-none ${sel ? 'bg-amber-500' : 'bg-blue-600'}`}>
                   {i + 1}
                 </div>
                 
-                <div data-index={i} data-handle="nw" className="absolute -top-1.5 -left-1.5 w-4 h-4 bg-white border-2 border-blue-500 rounded-sm cursor-nw-resize z-20 transition-opacity" />
-                <div data-index={i} data-handle="ne" className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-white border-2 border-blue-500 rounded-sm cursor-ne-resize z-20 transition-opacity" />
-                <div data-index={i} data-handle="sw" className="absolute -bottom-1.5 -left-1.5 w-4 h-4 bg-white border-2 border-blue-500 rounded-sm cursor-sw-resize z-20 transition-opacity" />
-                <div data-index={i} data-handle="se" className="absolute -bottom-1.5 -right-1.5 w-4 h-4 bg-white border-2 border-blue-500 rounded-sm cursor-se-resize z-20 transition-opacity" />
+                <div data-index={i} data-handle="nw" className="absolute -top-1.5 -left-1.5 w-4 h-4 bg-white border-2 border-blue-500 rounded-sm cursor-nw-resize z-20" />
+                <div data-index={i} data-handle="ne" className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-white border-2 border-blue-500 rounded-sm cursor-ne-resize z-20" />
+                <div data-index={i} data-handle="sw" className="absolute -bottom-1.5 -left-1.5 w-4 h-4 bg-white border-2 border-blue-500 rounded-sm cursor-sw-resize z-20" />
+                <div data-index={i} data-handle="se" className="absolute -bottom-1.5 -right-1.5 w-4 h-4 bg-white border-2 border-blue-500 rounded-sm cursor-se-resize z-20" />
                 
                 <button 
-                  onClick={(e) => { e.stopPropagation(); removeRect(i); }}
-                  className="absolute top-1 right-1 w-6 h-6 bg-red-500 rounded-full flex items-center justify-center text-white opacity-60 group-hover:opacity-100 transition-opacity shadow-lg hover:bg-red-600"
+                  type="button"
+                  data-remove={i}
+                  title="Hapus kotak ini (atau pilih kotak lalu tekan Delete)"
+                  onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); if (e.button === 0) removeRect(i); }}
+                  className="absolute top-1 right-1 w-7 h-7 bg-red-500 rounded-full flex items-center justify-center text-white opacity-80 group-hover:opacity-100 transition-opacity shadow-lg hover:bg-red-600 hover:scale-110 z-30 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-4 h-4 pointer-events-none" />
                 </button>
               </div>
-            ))}
+            );})}
 
             {currentRect && (
               <div 
-                className="absolute border-2 border-white border-dashed bg-white/10 z-10"
+                className="absolute border-2 border-white border-dashed bg-white/10 z-10 pointer-events-none"
                 style={{
                   left: `${(currentRect.width < 0 ? currentRect.x + currentRect.width : currentRect.x) / 10}%`,
                   top: `${(currentRect.height < 0 ? currentRect.y + currentRect.height : currentRect.y) / 10}%`,

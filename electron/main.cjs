@@ -74,7 +74,15 @@ function registerIpc() {
     return r.filePaths[0];
   });
   ipcMain.handle('cutter:chooseFolder', async (_e, suggested) => {
-    const r = await dialog.showOpenDialog({ title: 'Simpan potongan ke folder...', defaultPath: suggested || path.join(root(), 'Panels'), properties: ['openDirectory', 'createDirectory'] });
+    // start where the last save went (not where the pages were opened from); fall back to <root>\Panels
+    const existing = (p) => { let d = p; while (d && !fs.existsSync(d)) { const up = path.dirname(d); if (up === d) return null; d = up; } return d || null; };
+    const last = readSettings().lastSaveDir;
+    const panelsRoot = path.join(root(), 'Panels');
+    let start = null;
+    if (last && fs.existsSync(last)) start = path.dirname(last); // parent of the last chapter = the title folder
+    if (!start) start = existing(suggested) && suggested && fs.existsSync(suggested) ? suggested : null;
+    if (!start) { fs.mkdirSync(panelsRoot, { recursive: true }); start = panelsRoot; }
+    const r = await dialog.showOpenDialog({ title: 'Simpan potongan ke folder...', defaultPath: start + path.sep, properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0] || null;
   });
   ipcMain.handle('cutter:targetFor', (_e, { kategori, judul, chapter }) => {
@@ -96,6 +104,7 @@ function registerIpc() {
    */
   ipcMain.handle('cutter:save', (_e, { panelsDir, pagesDir, panels, pages, mode, meta }) => {
     fs.mkdirSync(panelsDir, { recursive: true });
+    try { writeSettings({ ...readSettings(), lastSaveDir: panelsDir }); } catch { /* ignore */ }
     const numbered = /^\d+\.(png|jpe?g|webp)$/i;
     let start = 0;
     if (mode === 'append') start = images(panelsDir).filter((f) => numbered.test(f)).reduce((m, f) => Math.max(m, parseInt(f, 10)), 0);
