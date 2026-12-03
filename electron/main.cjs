@@ -23,9 +23,25 @@ function writeSettings(s) {
   fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2));
 }
 
+/**
+ * Portable layout: <PanelFlow>/app/PanelFlow.exe keeps its data in <PanelFlow>/Data,
+ * so the whole PanelFlow folder (e.g. D:\\Project\\PanelFlow) can be moved or shared.
+ * Falls back to Documents/PanelFlow when that folder can't be written.
+ */
+let cachedDefaultDir = null;
+function defaultDataDir() {
+  if (cachedDefaultDir) return cachedDefaultDir;
+  let dir = path.join(app.getPath('documents'), 'PanelFlow');
+  if (app.isPackaged) {
+    const portable = path.join(path.dirname(path.dirname(process.execPath)), 'Data');
+    try { fs.mkdirSync(portable, { recursive: true }); fs.accessSync(portable, fs.constants.W_OK); dir = portable; } catch {}
+  }
+  return (cachedDefaultDir = dir);
+}
+
 function paths() {
   const s = readSettings();
-  const dataDir = s.dataDir || path.join(app.getPath('documents'), 'PanelFlow');
+  const dataDir = s.dataDir || defaultDataDir();
   return {
     dataDir,
     projectDir: path.join(dataDir, 'project'),
