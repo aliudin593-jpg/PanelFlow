@@ -174,12 +174,23 @@ export default function CutterApp() {
   };
 
   const chooseOtherFolder = async () => {
-    const dir = await desktop!.chooseFolder(target?.panels);
-    if (!dir) return;
+    const picked = await desktop!.chooseFolder(target?.panels);
+    if (!picked) return;
+    // always save tidy: <picked>\<Judul>\<Chapter>\01.png ... (no double nesting if the picked folder already is one of them)
+    const sep = picked.includes('\\') ? '\\' : '/';
+    const clean = (v: string, fb: string) => (v || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').trim() || fb;
+    const j = clean(judul, 'Tanpa Judul');
+    const c = clean(chapter, 'Chapter');
+    const segs = picked.replace(/[\\/]+$/, '').split(/[\\/]/);
+    const last = (segs[segs.length - 1] || '').toLowerCase();
+    const prev = (segs[segs.length - 2] || '').toLowerCase();
+    let dir = segs.join(sep);
+    if (last === c.toLowerCase() && prev === j.toLowerCase()) { /* already ...\Judul\Chapter */ }
+    else if (last === j.toLowerCase()) dir = dir + sep + c;
+    else dir = dir + sep + j + sep + c;
     // keep originals next to it: ...\Panels\... -> ...\Halaman\..., otherwise a "halaman" sub-folder
     const parts = dir.split(/[\\/]/);
     const i = parts.map((p) => p.toLowerCase()).lastIndexOf('panels');
-    const sep = dir.includes('\\') ? '\\' : '/';
     const pagesDir = i >= 0 ? [...parts.slice(0, i), 'Halaman', ...parts.slice(i + 1)].join(sep) : dir + sep + 'halaman';
     setTarget({ panels: dir, pages: pagesDir, existing: 0, custom: true });
   };

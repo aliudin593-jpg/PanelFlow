@@ -79,7 +79,7 @@ function registerIpc() {
     const last = readSettings().lastSaveDir;
     const panelsRoot = path.join(root(), 'Panels');
     let start = null;
-    if (last && fs.existsSync(last)) start = path.dirname(last); // parent of the last chapter = the title folder
+    if (last && fs.existsSync(last)) start = path.dirname(path.dirname(last)); // the folder that holds the titles (last save = ...\<Judul>\<Chapter>)
     if (!start) start = existing(suggested) && suggested && fs.existsSync(suggested) ? suggested : null;
     if (!start) { fs.mkdirSync(panelsRoot, { recursive: true }); start = panelsRoot; }
     const r = await dialog.showOpenDialog({ title: 'Simpan potongan ke folder...', defaultPath: start + path.sep, properties: ['openDirectory', 'createDirectory'] });
