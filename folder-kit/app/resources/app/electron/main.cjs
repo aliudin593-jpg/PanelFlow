@@ -236,6 +236,38 @@ function registerIpc() {
     return true;
   });
 
+  // ---------------- narration voice per title (shared with tools\pf.cjs via tools\suara-judul.json)
+  const toolsDir = () => path.join(root(), 'tools');
+  const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
+  const titleKeyOf = (dir) => path.relative(panelsRoot(), inside(dir)).split(/[\\/]+/).filter(Boolean).slice(0, 2).join('/');
+  ipcMain.handle('voices:get', async (_e, { titleDir, start }) => {
+    const cfg = readJson(path.join(toolsDir(), 'config.json'), {});
+    const vsCfg = { baseUrl: 'http://127.0.0.1:3900/v1', ...(cfg.voiceStudio || {}) };
+    const cacheFile = path.join(toolsDir(), '.suara-cache.json');
+    let voices = readJson(cacheFile, []);
+    let online = false, error = null;
+    try {
+      const vs = require(path.join(toolsDir(), 'lib', 'voiceStudio.cjs'));
+      online = await vs.isUp(vsCfg.baseUrl);
+      if (online || start) {
+        const list = await vs.listVoices(vsCfg);
+        if (list.length) { voices = list; online = true; fs.writeFileSync(cacheFile, JSON.stringify(list, null, 2)); }
+      }
+    } catch (e) { error = e.message; }
+    const key = titleDir ? titleKeyOf(titleDir) : '';
+    const saved = readJson(path.join(toolsDir(), 'suara-judul.json'), {});
+    return { voices, online, error, titleKey: key, current: saved[key] || null, fallback: vsCfg.voice || null };
+  });
+  ipcMain.handle('voices:set', (_e, { titleDir, voice }) => {
+    const f = path.join(toolsDir(), 'suara-judul.json');
+    const all = readJson(f, {});
+    const key = titleKeyOf(titleDir);
+    if (voice) all[key] = voice; else delete all[key];
+    fs.mkdirSync(toolsDir(), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify(all, null, 2));
+    return true;
+  });
+
   ipcMain.handle('explorer:open', (_e, dir) => shell.openPath(inside(dir)));
 
   ipcMain.handle('cutter:chooseRoot', async () => {

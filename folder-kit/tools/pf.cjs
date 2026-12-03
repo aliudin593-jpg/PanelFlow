@@ -105,9 +105,27 @@ function status(rel) {
   console.log(rows.length ? rows.join('\n') : 'Belum ada panel.');
 }
 
+// ---------------------------------------------------------------- voice per title
+// tools\suara-judul.json: { "Manga/Judul": "<voice id>" } = last voice used for that title.
+// The PanelFlow app has a dropdown that writes the same file.
+const VOICE_FILE = path.join(__dirname, 'suara-judul.json');
+const titleKey = (rel) => relParts(rel).slice(0, 2).join('/');
+function readTitleVoices() { try { return JSON.parse(fs.readFileSync(VOICE_FILE, 'utf8')); } catch { return {}; } }
+function saveTitleVoice(rel, voice) {
+  if (!voice) return;
+  const all = readTitleVoices();
+  all[titleKey(rel)] = voice;
+  fs.writeFileSync(VOICE_FILE, JSON.stringify(all, null, 2));
+}
+/** --voice beats the title's saved voice, which beats config.json */
+function voiceFor(rel, cfg) {
+  return cfg.voiceOverride || readTitleVoices()[titleKey(rel)] || cfg.voiceStudio.voice;
+}
+
 // ---------------------------------------------------------------- audio
 async function makeAudio(rel, cfg, onLog = console.log) {
-  const vs = cfg.voiceStudio;
+  const vs = { ...cfg.voiceStudio, voice: voiceFor(rel, cfg) };
+  if (cfg.voiceOverride) saveTitleVoice(rel, cfg.voiceOverride);
   const items = chapterItems(rel);
   const dir = abs('audio', rel);
   fs.mkdirSync(dir, { recursive: true });
@@ -222,12 +240,14 @@ async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
   const cfg = loadConfig();
-  if (args.voice) cfg.voiceStudio.voice = args.voice;
+  if (args.voice) cfg.voiceOverride = args.voice;
   switch (cmd) {
     case 'status': return status(args._[0]);
     case 'voices': {
       const v = await voiceStudio.listVoices(cfg.voiceStudio);
       console.log(v.length ? v.map((x) => `${x.id}\t${x.name}`).join('\n') : 'Tidak ada daftar suara dari VoiceStudio.');
+      const tv = readTitleVoices();
+      if (Object.keys(tv).length) console.log('\nSuara per judul:\n' + Object.entries(tv).map(([k, id]) => `${k}\t${id}`).join('\n'));
       return;
     }
     case 'audio': for (const r of args._) await makeAudio(r, cfg); return;

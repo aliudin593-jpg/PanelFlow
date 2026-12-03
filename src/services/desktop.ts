@@ -45,6 +45,8 @@ export interface DesktopApi {
   explorerOpen(dir: string): Promise<string>;
   libraryThumb(dir: string): Promise<string | null>;
   libraryEnsureDefaults(): Promise<boolean>;
+  voicesGet(q: { titleDir: string; start?: boolean }): Promise<{ voices: { id: string; name: string }[]; online: boolean; error: string | null; titleKey: string; current: string | null; fallback: string | null }>;
+  voicesSet(q: { titleDir: string; voice: string | null }): Promise<boolean>;
   inspectFolder(dir: string): Promise<{ chapterDir: string; panels: string; pages: string; existing: number; pagesExisting: number; meta: { kategori: string; judul: string; chapter: string } }>;
   loadPages(dir: string): Promise<string[]>;
   saveCuts(job: { panelsDir: string; pagesDir: string | null; panels: string[]; pages: string[]; mode: 'replace' | 'append'; meta: Record<string, string> }): Promise<{ written: number; panelsDir: string }>;

@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('panelflow', {
   explorerOpen: (dir) => ipcRenderer.invoke('explorer:open', dir),
   libraryThumb: (dir) => ipcRenderer.invoke('library:thumb', dir),
   libraryEnsureDefaults: () => ipcRenderer.invoke('library:ensureDefaults'),
+  voicesGet: (q) => ipcRenderer.invoke('voices:get', q),
+  voicesSet: (q) => ipcRenderer.invoke('voices:set', q),
   loadPages: (dir) => ipcRenderer.invoke('cutter:loadPages', dir),
   saveCuts: (job) => ipcRenderer.invoke('cutter:save', job),
   openDir: (dir) => ipcRenderer.invoke('cutter:open', dir),

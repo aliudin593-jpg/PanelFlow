@@ -44,10 +44,11 @@ Nama | jenis (tokoh/tempat/benda/kelompok/jurus) | alias, alias | ciri fisik sin
 ```
 
 ## "buat video ..." (jalan di laptop Dicky)
-**Wajib, sebelum merender video lengkap:** jalankan `tools\panelflow.cmd voices`, lalu tawarkan pilihan
-suara ke Dicky (nama suara dari referensi suaranya + suara yang sedang dipakai di `tools\config.json`,
-sertakan contoh di `Audio\_tes-suara\` bila ada). Render baru dijalankan setelah dia memilih, dengan
-`--voice <id>`. Kalau dia bilang "suara biasa"/"sama seperti tadi", pakai suara di config.json.
+**Suara:** jangan tanya Dicky soal suara. Tiap judul punya suara sendiri yang dia pilih lewat dropdown
+"Suara narasi" di aplikasi; tersimpan di `tools\suara-judul.json` (`"Kategori/Judul": "<id suara>"`).
+`panelflow.cmd video/audio` otomatis memakai suara judul itu (kalau belum ada: `voiceStudio.voice` di
+config.json). Pakai `--voice <id>` hanya kalau Dicky menyebut suara lain di chat; suara itu lalu jadi
+suara terakhir judul tersebut.
 Jalankan dari folder ini (Remote Control):
 ```
 tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter

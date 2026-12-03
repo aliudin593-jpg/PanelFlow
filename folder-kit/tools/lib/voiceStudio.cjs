@@ -87,4 +87,4 @@ async function speak({ baseUrl, exePath, model, voice, text, speed, apiKey }) {
   throw new Error(`VoiceStudio gagal membuat suara: ${lastErr}`);
 }
 
-module.exports = { ensureRunning, discover, listVoices, speak };
+module.exports = { isUp, ensureRunning, discover, listVoices, speak };
