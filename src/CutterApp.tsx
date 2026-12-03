@@ -10,7 +10,8 @@ import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing
 import { desktop } from './services/desktop';
 import { recordPageCuts, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
-import { FolderExplorer } from './components/FolderExplorer';
+import { LibraryView } from './components/LibraryView';
+import type { ExplorerListing } from './services/desktop';
 
 type Rects = { pageIndex: number; rects: { x: number; y: number; width: number; height: number }[] }[];
 const CATEGORIES = ['Manhwa', 'Manga', 'Manhua', 'Webtoon', 'Komik Indonesia', 'Komik Barat', 'Lainnya'];
@@ -60,21 +61,36 @@ export default function CutterApp() {
   });
   const lastChapterDir: string | null = (info?.last as any)?.chapterDir || null;
 
-  // the folder open in the explorer = where cuts are saved
-  const [explorerDir, setExplorerDir] = useState<string | null>(null);
-  const [explorerKey, setExplorerKey] = useState(0);
+  // Library position: Panels\<Kategori>\<Judul>; the chapter folder is made automatically on save
+  const [libDir, setLibDir] = useState<string | null>(null);
+  const [libKey, setLibKey] = useState(0);
+  const [listing, setListing] = useState<ExplorerListing | null>(null);
+  const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
+  const [chapterName, setChapterName] = useState('Chapter 1');
   useEffect(() => {
-    if (explorerDir || !info) return;
-    const last = info.lastSaveDir;
-    // start in the title folder of the last save, so the next chapter is one click away
-    setExplorerDir(last ? last.replace(/[\\/][^\\/]+[\\/]?$/, '') : info.panelsRoot);
+    if (libDir || !info) return;
+    desktop!.libraryEnsureDefaults().catch(() => {}).finally(() => {
+      const last = info.lastSaveDir;
+      // open the title of the last save, so the next chapter is ready
+      setLibDir(last ? last.replace(/[\\/][^\\/]+[\\/]?$/, '') : info.panelsRoot);
+    });
   }, [info]);
-  const atPanelsRoot = !explorerDir || !info || explorerDir.replace(/[\\/]+$/, '').toLowerCase() === info.panelsRoot.replace(/[\\/]+$/, '').toLowerCase();
-  // keep the save target in step with the explorer
+  const titleDir = listing && listing.crumbs.length === 3 ? listing.dir : null;
+  const sepOf = (p: string) => (p.includes('\\') ? '\\' : '/');
+  // next chapter name from the chapters already there ("Chapter 9" -> "Chapter 10")
   useEffect(() => {
-    if (!pending || !explorerDir || atPanelsRoot) { setTarget(null); return; }
-    desktop!.inspectFolder(explorerDir).then((t) => { setTarget(t); setMeta(t.meta); setMode(t.existing ? 'append' : 'replace'); }).catch(() => setTarget(null));
-  }, [pending, explorerDir, atPanelsRoot]);
+    if (selectedChapter) { setChapterName(selectedChapter.split(/[\\/]/).pop() || ''); return; }
+    if (!titleDir || !listing) return;
+    const names = listing.folders.map((f) => f.name).sort(natural);
+    const withNum = names.filter((n) => /\d/.test(n));
+    setChapterName(withNum.length ? nextChapterName(withNum[withNum.length - 1]) : 'Chapter 1');
+  }, [titleDir, listing, selectedChapter]);
+  const chapterDir = selectedChapter || (titleDir && chapterName.trim() ? titleDir + sepOf(titleDir) + chapterName.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '') : null);
+  // keep the save target in step
+  useEffect(() => {
+    if (!chapterDir) { setTarget(null); return; }
+    desktop!.inspectFolder(chapterDir).then((t) => { setTarget(t); setMeta(t.meta); setMode(t.existing ? 'append' : 'replace'); }).catch(() => setTarget(null));
+  }, [chapterDir, libKey]);
 
   const addFiles = async (files: FileList | File[]) => {
     const list = [...files].sort((a, b) => natural(a.name, b.name));
@@ -108,16 +124,17 @@ export default function CutterApp() {
   }, [cutting]);
 
   const loadSavedPages = async () => {
-    if (!desktop || !explorerDir || atPanelsRoot) { toast.info('Buka dulu folder chapter-nya di penjelajah folder.'); return; }
-    const t = await desktop.inspectFolder(explorerDir);
+    if (!desktop || !selectedChapter) { toast.info('Klik dulu chapter-nya di Library.'); return; }
+    const t = await desktop.inspectFolder(selectedChapter);
     const urls = await desktop.loadPages(t.pages);
-    if (!urls.length) { toast.info('Belum ada halaman asli di folder chapter ini.'); return; }
+    if (!urls.length) { toast.info('Belum ada halaman asli di chapter ini.'); return; }
     setMeta(t.meta);
     setPages(urls);
     toast.success(`${urls.length} halaman asli dimuat`);
   };
 
   const startCutting = () => {
+    if (!titleDir) { toast.error('Buka dulu judulnya di Library.'); return; }
     if (!pages.length) { toast.error('Tambahkan halaman dulu.'); return; }
     setCutting(true);
   };
@@ -175,7 +192,8 @@ export default function CutterApp() {
       setPending(null);
       setTarget(null);
       setPages([]);
-      setExplorerKey((k) => k + 1);
+      setSelectedChapter(null);
+      setLibKey((k) => k + 1);
       await refresh();
     } catch (e: any) {
       toast.error('Gagal menyimpan: ' + (e?.message || e));
@@ -230,7 +248,20 @@ export default function CutterApp() {
 
       <main className="max-w-5xl mx-auto p-8 grid md:grid-cols-[1fr_300px] gap-8">
         <section className="space-y-5">
-          {explorerDir && <FolderExplorer dir={explorerDir} onDirChange={setExplorerDir} refreshKey={explorerKey} />}
+          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} />}
+
+          {titleDir ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">
+              <span className="text-foreground/60">{selectedChapter ? 'Potong ulang / tambah ke' : 'Chapter baru'}:</span>
+              {selectedChapter
+                ? <b>{chapterName}</b>
+                : <input value={chapterName} onChange={(e) => setChapterName(e.target.value)} className="h-9 w-40 px-3 rounded-lg bg-background border border-border text-sm outline-none focus:border-blue-500" />}
+              <span className="text-xs text-foreground/45">{selectedChapter ? '(klik kartunya lagi untuk batal)' : 'folder dibuat otomatis saat disimpan'}</span>
+              {target && target.existing > 0 && <span className="text-xs text-amber-400">sudah ada {target.existing} panel</span>}
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-border px-4 py-3 text-sm text-foreground/50">Buka kategori lalu judulnya di Library di atas, lalu masukkan halaman chapter di bawah.</div>
+          )}
 
           <label
             className="block rounded-2xl border-2 border-dashed border-border hover:border-blue-500/60 p-10 text-center cursor-pointer transition-colors"
@@ -266,10 +297,10 @@ export default function CutterApp() {
           )}
 
           <div className="flex flex-wrap gap-3">
-            <Button disabled={!!busy || !pages.length} onClick={startCutting} className="h-12 px-8 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold">
+            <Button disabled={!!busy || !pages.length || !titleDir} onClick={startCutting} className="h-12 px-8 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold">
               <Scissors className="w-4 h-4 mr-2" />Mulai Potong
             </Button>
-            <Button variant="outline" disabled={!!busy || atPanelsRoot} onClick={loadSavedPages} className="h-12 rounded-2xl" title="Muat halaman asli dari folder chapter yang sedang dibuka, untuk dipotong ulang">
+            <Button variant="outline" disabled={!!busy || !selectedChapter} onClick={loadSavedPages} className="h-12 rounded-2xl" title="Muat halaman asli chapter yang dipilih di Library, untuk dipotong ulang">
               <FolderInput className="w-4 h-4 mr-2" />Muat halaman tersimpan
             </Button>
             {lastSaved && <Button variant="ghost" className="h-12" onClick={() => desktop!.openDir(lastSaved)}><FolderOpen className="w-4 h-4 mr-2" />Buka hasil terakhir</Button>}
@@ -280,12 +311,12 @@ export default function CutterApp() {
               <div className="font-bold flex items-center gap-2"><Save className="w-4 h-4" />Simpan {pending.panels.length} panel</div>
               {target ? (
                 <div className="text-xs space-y-1">
-                  <div className="text-foreground/50">Ke folder yang sedang dibuka:</div>
+                  <div className="text-foreground/50">Ke chapter:</div>
                   <div className="font-mono break-all">{target.chapterDir}</div>
                   <div className="text-foreground/50">Panel masuk ke <span className="font-mono">Potongan</span>, strip panjang aslinya ke <span className="font-mono">Asli</span> (dipakai AI untuk memahami cerita).</div>
                 </div>
               ) : (
-                <div className="text-xs text-amber-400">Buka folder chapter tujuan di penjelajah folder di atas (atau buat dengan "Folder baru"), lalu klik Simpan.</div>
+                <div className="text-xs text-amber-400">Buka judulnya di Library dan isi nama chapter, lalu klik Simpan.</div>
               )}
               {target && target.existing > 0 && (
                 <div className="flex gap-4 text-xs">

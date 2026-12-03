@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('panelflow', {
   explorerTrash: (dir) => ipcRenderer.invoke('explorer:trash', dir),
   explorerSearch: (q) => ipcRenderer.invoke('explorer:search', q),
   explorerOpen: (dir) => ipcRenderer.invoke('explorer:open', dir),
+  libraryThumb: (dir) => ipcRenderer.invoke('library:thumb', dir),
+  libraryEnsureDefaults: () => ipcRenderer.invoke('library:ensureDefaults'),
   loadPages: (dir) => ipcRenderer.invoke('cutter:loadPages', dir),
   saveCuts: (job) => ipcRenderer.invoke('cutter:save', job),
   openDir: (dir) => ipcRenderer.invoke('cutter:open', dir),

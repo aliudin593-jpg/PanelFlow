@@ -43,6 +43,8 @@ export interface DesktopApi {
   explorerTrash(dir: string): Promise<boolean>;
   explorerSearch(q: string): Promise<ExplorerFolder[]>;
   explorerOpen(dir: string): Promise<string>;
+  libraryThumb(dir: string): Promise<string | null>;
+  libraryEnsureDefaults(): Promise<boolean>;
   inspectFolder(dir: string): Promise<{ chapterDir: string; panels: string; pages: string; existing: number; pagesExisting: number; meta: { kategori: string; judul: string; chapter: string } }>;
   loadPages(dir: string): Promise<string[]>;
   saveCuts(job: { panelsDir: string; pagesDir: string | null; panels: string[]; pages: string[]; mode: 'replace' | 'append'; meta: Record<string, string> }): Promise<{ written: number; panelsDir: string }>;

@@ -22,7 +22,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const voiceStudio = require('./lib/voiceStudio.cjs');
 const { renderVideo, concatParts } = require('./lib/videoRender.cjs');
-const { composeFrame, composeTitleCard } = require('./lib/compose.cjs');
+const { composeFrame, composeSubtitle, composeTitleCard } = require('./lib/compose.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const DIRS = { panels: 'Panels', pages: 'Halaman', text: 'Teks', audio: 'Audio', video: 'Video' };
@@ -189,16 +189,19 @@ async function makeVideo(args, cfg) {
       }
       for (const it of items) {
         const frame = path.join(work, `f-${parts.length}-${it.name}.png`.replace(/[^\w.\-]+/g, '_'));
-        await composeFrame({ ffmpeg, panel: it.image, out: frame, workDir: work, width: W, height: H, subtitle: v.subtitles !== false ? it.text : '', font: cfg.font });
+        await composeFrame({ ffmpeg, panel: it.image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
+        const sub = v.subtitles !== false && it.text
+          ? await composeSubtitle({ ffmpeg, out: frame.replace(/\.png$/, '-sub.png'), workDir: work, width: W, height: H, subtitle: it.text, font: cfg.font })
+          : null;
         const wav = path.join(abs('audio', rel), it.name + '.wav');
         const hasAudio = it.text && fs.existsSync(wav);
-        segs.push({ framePath: frame, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
+        segs.push({ framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
       }
       // render in parts of up to 40 panels, one chapter never shares a part with another
       for (let i = 0; i < segs.length; i += 40) {
         const part = path.join(work, `part-${String(parts.length).padStart(4, '0')}.mp4`);
         console.log(`  render bagian ${parts.length + 1} (${Math.min(40, segs.length - i)} gambar) ...`);
-        const r = await renderVideo({ ffmpegPath: ffmpeg, outPath: part, width: W, height: H, fps: v.fps || 30, quality: v.quality, transition: v.transition ?? 0.5, motion: v.motion !== false, motionOffset: parts.length * 3, segments: segs.slice(i, i + 40) });
+        const r = await renderVideo({ ffmpegPath: ffmpeg, outPath: part, width: W, height: H, fps: v.fps || 30, quality: v.quality, transition: Math.max(0.8, v.transition ?? 0.9), motion: v.motion !== false, motionOffset: parts.length * 3, segments: segs.slice(i, i + 40) });
         parts.push(part);
         total += r.duration;
       }

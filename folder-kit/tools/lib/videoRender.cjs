@@ -3,22 +3,27 @@
 // Electron imports, so it can be tested from the command line.
 const { spawn } = require('node:child_process');
 
-const TRANSITIONS = ['fade', 'slideleft', 'zoomin', 'smoothleft', 'fadeblack', 'slideright', 'circleopen', 'smoothup', 'dissolve', 'slideup'];
+// soft transitions only (hard slides / wipes looked stiff)
+const TRANSITIONS = ['fade', 'smoothleft', 'dissolve', 'smoothup', 'fadeblack', 'smoothright', 'fade', 'smoothdown'];
 
 /** Slow camera moves on each still (Ken Burns), varied from panel to panel. */
 const MOTIONS = ['zoomin', 'panright', 'zoomout', 'panup', 'zoomin', 'panleft', 'zoomout', 'pandown'];
 
 /** ffmpeg filter for the camera move on a W x H still shown for L seconds. */
-function motionFilter(kind, W, H, L, Z = 0.1) {
+function motionFilter(kind, W, H, L, Z = 0.08) {
   const even = (e) => `trunc(${e}/2)*2`;
   const big = `scale=${even(W * (1 + Z))}:-2`;
+  // eased progress 0..1 (smoothstep): the camera starts and settles gently instead of moving at a fixed speed
+  const p = `min(t/${L.toFixed(3)},1)`;
+  const e = `(${p}*${p}*(3-2*${p}))`;
+  const ie = `(1-${e})`;
   switch (kind) {
-    case 'zoomin': return `scale=w='${even(`${W}*(1+${Z}*min(t/${L.toFixed(3)},1))`)}':h=-2:eval=frame,crop=${W}:${H}`;
-    case 'zoomout': return `scale=w='${even(`${W}*(1+${Z}*max(1-t/${L.toFixed(3)},0))`)}':h=-2:eval=frame,crop=${W}:${H}`;
-    case 'panright': return `${big},crop=${W}:${H}:x='(iw-${W})*min(t/${L.toFixed(3)},1)':y='(ih-${H})/2'`;
-    case 'panleft': return `${big},crop=${W}:${H}:x='(iw-${W})*max(1-t/${L.toFixed(3)},0)':y='(ih-${H})/2'`;
-    case 'pandown': return `${big},crop=${W}:${H}:x='(iw-${W})/2':y='(ih-${H})*min(t/${L.toFixed(3)},1)'`;
-    case 'panup': return `${big},crop=${W}:${H}:x='(iw-${W})/2':y='(ih-${H})*max(1-t/${L.toFixed(3)},0)'`;
+    case 'zoomin': return `scale=w='${even(`${W}*(1+${Z}*${e})`)}':h=-2:eval=frame,crop=${W}:${H}`;
+    case 'zoomout': return `scale=w='${even(`${W}*(1+${Z}*${ie})`)}':h=-2:eval=frame,crop=${W}:${H}`;
+    case 'panright': return `${big},crop=${W}:${H}:x='(iw-${W})*${e}':y='(ih-${H})/2'`;
+    case 'panleft': return `${big},crop=${W}:${H}:x='(iw-${W})*${ie}':y='(ih-${H})/2'`;
+    case 'pandown': return `${big},crop=${W}:${H}:x='(iw-${W})/2':y='(ih-${H})*${e}'`;
+    case 'panup': return `${big},crop=${W}:${H}:x='(iw-${W})/2':y='(ih-${H})*${ie}'`;
     default: return null;
   }
 }
@@ -73,7 +78,7 @@ function atempoChain(speed) {
 function buildFfmpegArgs(job) {
   const fps = job.fps || 30;
   const speed = job.speed || 1;
-  const { plan, total, transition: T } = planTimeline(job.segments, { transition: job.transition ?? 0.5, speed });
+  const { plan, total, transition: T } = planTimeline(job.segments, { transition: job.transition ?? 0.9, speed });
   const args = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1'];
   const filters = [];
 
@@ -81,6 +86,14 @@ function buildFfmpegArgs(job) {
     args.push('-loop', '1', '-framerate', String(fps), '-t', plan[i].length.toFixed(3), '-i', seg.framePath);
   });
   let inputIndex = job.segments.length;
+
+  // subtitles: separate still pictures, laid over AFTER the camera move so the text never moves
+  const subIndex = {};
+  job.segments.forEach((seg, i) => {
+    if (!seg.subtitlePath) return;
+    args.push('-loop', '1', '-framerate', String(fps), '-t', plan[i].length.toFixed(3), '-i', seg.subtitlePath);
+    subIndex[i] = inputIndex++;
+  });
 
   const audioLabels = [];
   job.segments.forEach((seg, i) => {
@@ -106,7 +119,15 @@ function buildFfmpegArgs(job) {
     const fit = `scale=${job.width}:${job.height}:force_original_aspect_ratio=decrease,pad=${job.width}:${job.height}:(ow-iw)/2:(oh-ih)/2:color=0x12131a,setsar=1`;
     const kind = job.motion === false ? null : seg.motion || MOTIONS[(i + motionOffset) % MOTIONS.length];
     const move = kind ? motionFilter(kind, job.width, job.height, plan[i].length) : null;
-    filters.push(`[${i}:v]${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps},format=yuv420p[v${i}]`);
+    if (subIndex[i] === undefined) {
+      filters.push(`[${i}:v]${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps},format=yuv420p[v${i}]`);
+    } else {
+      const L = plan[i].length;
+      const fadeIn = Math.min(0.4, L / 4), fadeOut = Math.min(0.35, L / 4);
+      filters.push(`[${i}:v]${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps}[m${i}]`);
+      filters.push(`[${subIndex[i]}:v]format=rgba,fps=${fps},fade=t=in:st=${(i > 0 ? T * 0.5 : 0).toFixed(3)}:d=${fadeIn.toFixed(3)}:alpha=1,fade=t=out:st=${Math.max(0, L - (i < job.segments.length - 1 ? T : 0) - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}:alpha=1[s${i}]`);
+      filters.push(`[m${i}][s${i}]overlay=0:0:format=auto,format=yuv420p[v${i}]`);
+    }
   });
   let last = '[v0]';
   for (let i = 1; i < job.segments.length; i++) {

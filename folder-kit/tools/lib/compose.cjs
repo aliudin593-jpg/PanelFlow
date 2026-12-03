@@ -114,8 +114,8 @@ async function composeFrame(o) {
     `[bg][fg]overlay=${x - b}:${y - b}:format=auto[v]`,
   ];
   let last = '[v]';
-  const font = (await hasDrawtext(o.ffmpeg)) ? findFont(o.font) : null;
-  if (o.subtitle && o.subtitle.trim() && font) {
+  const font = o.subtitle && o.subtitle.trim() ? ((await hasDrawtext(o.ffmpeg)) ? findFont(o.font) : null) : null;
+  if (font) {
     const fontsize = Math.round(46 * k);
     const lines = wrap(o.subtitle, Math.max(20, Math.round((W * 0.78) / (fontsize * 0.55))));
     const t = prepareText(o.workDir, path.basename(o.out, '.png'), lines, font);
@@ -123,6 +123,32 @@ async function composeFrame(o) {
     last = '[t]';
   }
   await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.panel), '-filter_complex', chain.join(';'), '-map', last, '-frames:v', '1', path.resolve(o.out)], o.workDir);
+  return o.out;
+}
+
+/**
+ * Subtitle as a separate transparent W x H picture, laid over the video AFTER the
+ * camera move, so the text stays still while the picture zooms / pans.
+ * Returns null when there is no text (or no drawtext in this ffmpeg).
+ */
+async function composeSubtitle(o) {
+  if (!o.subtitle || !o.subtitle.trim()) return null;
+  if (!(await hasDrawtext(o.ffmpeg))) return null;
+  const font = findFont(o.font);
+  if (!font) return null;
+  const W = o.width, H = o.height, k = Math.min(W, H) / 1080;
+  const fontsize = Math.round(46 * k);
+  const lines = wrap(o.subtitle, Math.max(20, Math.round((W * 0.78) / (fontsize * 0.55))));
+  const t = prepareText(o.workDir, path.basename(o.out, '.png'), lines, font);
+  const band = Math.round((lines.length * (fontsize + 10 * k)) + 120 * k);
+  // soft dark band at the bottom for readability, then the text
+  const vf = [
+    `format=rgba`,
+    `drawbox=x=0:y=${H - band}:w=${W}:h=${band}:color=black@0.35:t=fill`,
+    `gblur=sigma=${(18 * k).toFixed(1)}:planes=8`,
+    `drawtext=fontfile=${t.fontfile}:textfile=${t.textfile}:fontsize=${fontsize}:fontcolor=white:borderw=${Math.round(4 * k)}:bordercolor=black@0.85:shadowx=0:shadowy=${Math.round(3 * k)}:shadowcolor=black@0.6:line_spacing=${Math.round(10 * k)}:x=(w-text_w)/2:y=h-text_h-${Math.round(55 * k)}`,
+  ].join(',');
+  await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `color=c=black@0.0:s=${W}x${H},format=rgba`, '-vf', vf, '-frames:v', '1', path.resolve(o.out)], o.workDir);
   return o.out;
 }
 
@@ -144,4 +170,4 @@ async function composeTitleCard(o) {
   return o.out;
 }
 
-module.exports = { composeFrame, composeTitleCard, imageSize, wrap, findFont };
+module.exports = { composeFrame, composeSubtitle, composeTitleCard, imageSize, wrap, findFont };

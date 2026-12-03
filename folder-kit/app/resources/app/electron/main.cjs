@@ -4,7 +4,7 @@
 //   <root>/Panels/<Kategori>/<Judul>/<Chapter>/Potongan/01.png ...   cut panels
 //   <root>/Panels/<Kategori>/<Judul>/<Chapter>/Asli/page-01.png ...  original long pages
 //   <root>/.belajar-potong/  (hidden)                                cut dataset (learns his style)
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const cutDataset = require('./lib/cutDataset.cjs');
@@ -202,6 +202,40 @@ function registerIpc() {
     walk(base, 0);
     return out;
   });
+  // small cover picture of a folder: first original page (top part) or first panel, searched a few levels deep
+  const thumbCache = new Map();
+  ipcMain.handle('library:thumb', (_e, dir) => {
+    let d; try { d = inside(dir); } catch { return null; }
+    const find = (x, depth) => {
+      for (const sub of [ASLI, POT]) { const im = images(path.join(x, sub)); if (im.length) return path.join(x, sub, im[0]); }
+      const im = images(x); if (im.length) return path.join(x, im[0]);
+      if (depth <= 0) return null;
+      for (const n of subdirs(x)) { if (isHelper(n)) continue; const f = find(path.join(x, n), depth - 1); if (f) return f; }
+      return null;
+    };
+    const f = find(d, 2);
+    if (!f) return null;
+    const key = f + '|' + fs.statSync(f).mtimeMs;
+    if (thumbCache.has(key)) return thumbCache.get(key);
+    try {
+      let img = nativeImage.createFromPath(f);
+      if (img.isEmpty()) return null;
+      const { width, height } = img.getSize();
+      // long webtoon strips: keep the top part so the cover is not a thin line
+      const h = Math.min(height, Math.round(width * 1.4));
+      if (h < height) img = img.crop({ x: 0, y: 0, width, height: h });
+      const url = img.resize({ width: 360 }).toDataURL();
+      thumbCache.set(key, url);
+      return url;
+    } catch { return null; }
+  });
+  // first start: give an empty Panels folder the usual categories
+  ipcMain.handle('library:ensureDefaults', () => {
+    const base = panelsRoot();
+    if (!subdirs(base).length) for (const k of ['Manhwa', 'Manga', 'Manhua']) fs.mkdirSync(path.join(base, k), { recursive: true });
+    return true;
+  });
+
   ipcMain.handle('explorer:open', (_e, dir) => shell.openPath(inside(dir)));
 
   ipcMain.handle('cutter:chooseRoot', async () => {
