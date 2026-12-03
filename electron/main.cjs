@@ -1,9 +1,9 @@
 // PanelFlow Potong: a desktop tool that ONLY cuts comic pages into panels.
 // Everything else (narration, codex, audio, video) is done from the chat with
 // the scripts in <PanelFlow>/tools. Saves to:
-//   <root>/Panels/<Kategori>/<Judul>/<Chapter>/01.png ...   (or any folder Dicky picks)
-//   <root>/Halaman/<Kategori>/<Judul>/<Chapter>/page-01.png  original pages
-//   <root>/_belajar-potong/                                  cut dataset (learns his style)
+//   <root>/Panels/<Kategori>/<Judul>/<Chapter>/Potongan/01.png ...   cut panels
+//   <root>/Panels/<Kategori>/<Judul>/<Chapter>/Asli/page-01.png ...  original long pages
+//   <root>/.belajar-potong/  (hidden)                                cut dataset (learns his style)
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -24,7 +24,13 @@ function defaultRoot() {
   return process.env.PANELFLOW_ROOT || path.join(app.getPath('documents'), 'PanelFlow');
 }
 const root = () => readSettings().root || defaultRoot();
-const datasetDir = () => path.join(root(), '_belajar-potong');
+const POT = 'Potongan';
+const ASLI = 'Asli';
+const datasetDir = () => path.join(root(), '.belajar-potong');
+function hideOnWindows(p) {
+  if (process.platform !== 'win32') return;
+  try { require('node:child_process').execFile('attrib', ['+h', p], () => {}); } catch { /* ignore */ }
+}
 
 /** Folder-safe name on Windows. */
 function safeName(name, fallback) {
@@ -42,6 +48,57 @@ function parseDataUrl(u) {
 
 const subdirs = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.') && !d.name.startsWith('_')).map((d) => d.name).sort(natural); } catch { return []; } };
 const images = (dir) => { try { return fs.readdirSync(dir).filter((f) => IMG.test(f)).sort(natural); } catch { return []; } };
+
+/** Move a file without overwriting: an existing name gets " (2)", " (3)" ... */
+function moveFile(src, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  const ext = path.extname(src), stem = path.basename(src, ext);
+  let dst = path.join(dstDir, stem + ext);
+  for (let n = 2; fs.existsSync(dst); n++) dst = path.join(dstDir, `${stem} (${n})${ext}`);
+  try { fs.renameSync(src, dst); } catch { fs.copyFileSync(src, dst); fs.rmSync(src); }
+}
+function removeEmptyDirs(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const d of fs.readdirSync(dir, { withFileTypes: true })) if (d.isDirectory()) removeEmptyDirs(path.join(dir, d.name));
+  try { if (!fs.readdirSync(dir).length) fs.rmdirSync(dir); } catch { /* ignore */ }
+}
+
+/**
+ * One-time tidy-up to the simple layout, Panels\<Kategori>\<Judul>\<Chapter>\{Potongan,Asli}:
+ *  - panel images lying loose in a chapter folder move into its Potongan folder
+ *  - original pages from Halaman\<Kategori>\<Judul>\<Chapter> move into its Asli folder
+ *  - the learning folder _belajar-potong becomes the hidden .belajar-potong
+ * Nothing is deleted except folders left empty after the move.
+ */
+function migrateLayout(r) {
+  const log = [];
+  try {
+    const oldDs = path.join(r, '_belajar-potong'), newDs = path.join(r, '.belajar-potong');
+    if (fs.existsSync(oldDs) && !fs.existsSync(newDs)) { fs.renameSync(oldDs, newDs); log.push('belajar-potong'); }
+    if (fs.existsSync(newDs)) hideOnWindows(newDs);
+    const panelsRoot = path.join(r, 'Panels');
+    const halRoot = path.join(r, 'Halaman');
+    for (const k of subdirs(panelsRoot)) for (const j of subdirs(path.join(panelsRoot, k))) for (const c of subdirs(path.join(panelsRoot, k, j))) {
+      if (c === POT || c === ASLI) continue;
+      const ch = path.join(panelsRoot, k, j, c);
+      const loose = images(ch);
+      for (const f of loose) moveFile(path.join(ch, f), path.join(ch, f.toLowerCase().startsWith('page-') ? ASLI : POT));
+      const hal = path.join(halRoot, k, j, c);
+      const pages = images(hal);
+      for (const f of pages) moveFile(path.join(hal, f), path.join(ch, ASLI));
+      if (loose.length || pages.length) log.push(`${k}/${j}/${c}`);
+    }
+    // originals of chapters that have no panels yet
+    for (const k of subdirs(halRoot)) for (const j of subdirs(path.join(halRoot, k))) for (const c of subdirs(path.join(halRoot, k, j))) {
+      const hal = path.join(halRoot, k, j, c);
+      const pages = images(hal);
+      for (const f of pages) moveFile(path.join(hal, f), path.join(panelsRoot, k, j, c, ASLI));
+      if (pages.length) log.push(`${k}/${j}/${c} (asli)`);
+    }
+    removeEmptyDirs(halRoot);
+  } catch (e) { log.push('error: ' + e.message); }
+  return log;
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -68,7 +125,7 @@ function registerIpc() {
     return { root: r, last: readSettings().last || null, tree };
   });
   ipcMain.handle('cutter:chooseRoot', async () => {
-    const r = await dialog.showOpenDialog({ title: 'Pilih folder PanelFlow (berisi Panels, Halaman, Teks ...)', defaultPath: root(), properties: ['openDirectory', 'createDirectory'] });
+    const r = await dialog.showOpenDialog({ title: 'Pilih folder PanelFlow (berisi Panels, Teks ...)', defaultPath: root(), properties: ['openDirectory', 'createDirectory'] });
     if (r.canceled || !r.filePaths[0]) return null;
     writeSettings({ ...readSettings(), root: r.filePaths[0] });
     return r.filePaths[0];
@@ -79,7 +136,7 @@ function registerIpc() {
     const last = readSettings().lastSaveDir;
     const panelsRoot = path.join(root(), 'Panels');
     let start = null;
-    if (last && fs.existsSync(last)) start = path.dirname(path.dirname(last)); // the folder that holds the titles (last save = ...\<Judul>\<Chapter>)
+    if (last && fs.existsSync(last)) start = path.dirname(path.dirname(last)); // the Kategori folder (last save = ...\<Kategori>\<Judul>\<Chapter>)
     if (!start) start = existing(suggested) && suggested && fs.existsSync(suggested) ? suggested : null;
     if (!start) { fs.mkdirSync(panelsRoot, { recursive: true }); start = panelsRoot; }
     const r = await dialog.showOpenDialog({ title: 'Simpan potongan ke folder...', defaultPath: start + path.sep, properties: ['openDirectory', 'createDirectory'] });
@@ -87,8 +144,9 @@ function registerIpc() {
   });
   ipcMain.handle('cutter:targetFor', (_e, { kategori, judul, chapter }) => {
     const rel = [safeName(kategori, 'Tanpa Kategori'), safeName(judul, 'Tanpa Judul'), safeName(chapter, 'Chapter')];
-    const panels = path.join(root(), 'Panels', ...rel);
-    return { panels, pages: path.join(root(), 'Halaman', ...rel), existing: images(panels).length };
+    const chapterDir = path.join(root(), 'Panels', ...rel);
+    const panels = path.join(chapterDir, POT);
+    return { panels, pages: path.join(chapterDir, ASLI), existing: images(panels).length };
   });
   /** Load the original pages already saved for a chapter (to re-cut it). */
   ipcMain.handle('cutter:loadPages', (_e, dir) => {
@@ -104,7 +162,7 @@ function registerIpc() {
    */
   ipcMain.handle('cutter:save', (_e, { panelsDir, pagesDir, panels, pages, mode, meta }) => {
     fs.mkdirSync(panelsDir, { recursive: true });
-    try { writeSettings({ ...readSettings(), lastSaveDir: panelsDir }); } catch { /* ignore */ }
+    try { writeSettings({ ...readSettings(), lastSaveDir: path.basename(panelsDir) === POT ? path.dirname(panelsDir) : panelsDir }); } catch { /* ignore */ }
     const numbered = /^\d+\.(png|jpe?g|webp)$/i;
     let start = 0;
     if (mode === 'append') start = images(panelsDir).filter((f) => numbered.test(f)).reduce((m, f) => Math.max(m, parseInt(f, 10)), 0);
@@ -166,6 +224,7 @@ function registerIpc() {
 }
 
 app.whenReady().then(() => {
+  try { const m = migrateLayout(root()); if (m.length) console.log('[PanelFlow] dirapikan:', m.join(', ')); } catch { /* ignore */ }
   registerIpc();
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

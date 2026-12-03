@@ -138,7 +138,7 @@ export default function CutterApp() {
     const urls = await desktop.loadPages(t.pages);
     if (!urls.length) { toast.info('Belum ada halaman asli tersimpan untuk chapter ini.'); return; }
     setPages(urls);
-    toast.success(`${urls.length} halaman dimuat dari folder Halaman`);
+    toast.success(`${urls.length} halaman dimuat dari folder Asli`);
   };
 
   const startCutting = () => {
@@ -176,23 +176,22 @@ export default function CutterApp() {
   const chooseOtherFolder = async () => {
     const picked = await desktop!.chooseFolder(target?.panels);
     if (!picked) return;
-    // always save tidy: <picked>\<Judul>\<Chapter>\01.png ... (no double nesting if the picked folder already is one of them)
+    // always save tidy: <picked>\<Judul>\<Chapter>\Potongan\01.png ... (no double nesting if the picked folder already is one of them)
     const sep = picked.includes('\\') ? '\\' : '/';
     const clean = (v: string, fb: string) => (v || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').trim() || fb;
     const j = clean(judul, 'Tanpa Judul');
     const c = clean(chapter, 'Chapter');
     const segs = picked.replace(/[\\/]+$/, '').split(/[\\/]/);
+    // picked the Potongan / Asli folder itself -> use its chapter folder
+    if (segs.length > 1 && ['potongan', 'asli'].includes((segs[segs.length - 1] || '').toLowerCase())) segs.pop();
     const last = (segs[segs.length - 1] || '').toLowerCase();
     const prev = (segs[segs.length - 2] || '').toLowerCase();
     let dir = segs.join(sep);
     if (last === c.toLowerCase() && prev === j.toLowerCase()) { /* already ...\Judul\Chapter */ }
     else if (last === j.toLowerCase()) dir = dir + sep + c;
     else dir = dir + sep + j + sep + c;
-    // keep originals next to it: ...\Panels\... -> ...\Halaman\..., otherwise a "halaman" sub-folder
-    const parts = dir.split(/[\\/]/);
-    const i = parts.map((p) => p.toLowerCase()).lastIndexOf('panels');
-    const pagesDir = i >= 0 ? [...parts.slice(0, i), 'Halaman', ...parts.slice(i + 1)].join(sep) : dir + sep + 'halaman';
-    setTarget({ panels: dir, pages: pagesDir, existing: 0, custom: true });
+    // one chapter folder with two sub-folders: Potongan (cut panels) and Asli (original long pages)
+    setTarget({ panels: dir + sep + 'Potongan', pages: dir + sep + 'Asli', existing: 0, custom: true });
   };
 
   const save = async () => {
@@ -383,7 +382,7 @@ export default function CutterApp() {
               <div className="text-xs space-y-1">
                 <div className="text-foreground/50">Ke folder:</div>
                 <div className="font-mono break-all">{target.panels}</div>
-                {target.pages && <div className="text-foreground/50">Halaman asli ke: <span className="font-mono">{target.pages}</span></div>}
+                {target.pages && <div className="text-foreground/50">Halaman asli (panjang) ke: <span className="font-mono">{target.pages}</span></div>}
               </div>
               {target.existing > 0 && !target.custom && (
                 <div className="flex gap-4 text-xs">

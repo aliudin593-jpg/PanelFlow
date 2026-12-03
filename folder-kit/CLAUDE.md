@@ -6,8 +6,8 @@ hanya untuk memotong halaman jadi panel.
 
 ## Susunan folder
 ```
-Panels\<Kategori>\<Judul>\<Chapter>\01.png 02.png ...   potongan panel, urutan = nama file
-Halaman\<Kategori>\<Judul>\<Chapter>\page-01.png ...    halaman asli (untuk membaca balon yang terpotong)
+Panels\<Kategori>\<Judul>\<Chapter>\Potongan\01.png 02.png ...  potongan panel, urutan = nama file
+Panels\<Kategori>\<Judul>\<Chapter>\Asli\page-01.png ...       halaman asli panjang (untuk membaca balon yang terpotong)
 Teks\<Kategori>\<Judul>\<Chapter>\01.txt ...            narasi per panel, nama sama dengan panelnya
 Teks\<Kategori>\<Judul>\_codex.txt                      ingatan cerita per judul (nama tokoh dll.)
 Audio\<Kategori>\<Judul>\<Chapter>\01.wav ...           suara dari VoiceStudio (dibuat skrip)
@@ -20,7 +20,7 @@ _belajar-potong\                                        data belajar gaya potong
 ## "buat naskah <Kategori>/<Judul>/<Chapter>"
 Hemat token: baca tiap gambar sekali, jangan baca chapter lama (pakai codex).
 1. Baca `Teks\<Kategori>\<Judul>\_codex.txt` kalau ada (ringkasan + daftar nama).
-2. Baca halaman asli di `Halaman\...\<Chapter>\` kalau ada: dari sini dialog lengkap terbaca, termasuk balon
+2. Baca halaman asli di `Panels\...\<Chapter>\Asli\` kalau ada: dari sini dialog lengkap terbaca, termasuk balon
    yang tidak ikut terpotong. Lalu lihat panel di `Panels\...\<Chapter>\` untuk tahu panel mana memuat adegan apa.
    Tanpa halaman asli, tulis dari panelnya saja.
 3. Tulis satu file `Teks\...\<Chapter>\<nama panel>.txt` per panel (mis. panel `07.png` -> `07.txt`):

@@ -9,8 +9,9 @@
 //   options: --out "name"  --no-subs  --no-cards  --no-motion  --portrait
 //
 // Folder layout (next to this tools folder):
-//   Panels/<Kategori>/<Judul>/<Chapter>/01.png ...   cut panels, in reading order (file name order)
-//   Halaman/<Kategori>/<Judul>/<Chapter>/...         original pages (optional)
+//   Panels/<Kategori>/<Judul>/<Chapter>/Potongan/01.png ...  cut panels, in reading order (file name order)
+//   Panels/<Kategori>/<Judul>/<Chapter>/Asli/page-01.png ... original long pages
+//   (older layout still read: panels loose in <Chapter>/, pages in Halaman/<Kategori>/<Judul>/<Chapter>/)
 //   Teks/<Kategori>/<Judul>/<Chapter>/01.txt ...     narration per panel (same base name as the panel)
 //   Teks/<Kategori>/<Judul>/_codex.txt               story memory for the title
 //   Audio/<Kategori>/<Judul>/<Chapter>/01.wav ...    narration audio
@@ -45,7 +46,15 @@ function ffmpegPath(cfg) {
   return 'ffmpeg'; // from PATH
 }
 
-const abs = (tree, rel) => path.join(ROOT, DIRS[tree], ...rel.split(/[\\/]+/).filter(Boolean));
+const POT = 'Potongan', ASLI = 'Asli';
+const relParts = (rel) => String(rel || '').split(/[\\/]+/).filter(Boolean);
+const abs = (tree, rel) => {
+  const ch = path.join(ROOT, DIRS.panels, ...relParts(rel));
+  if (tree === 'panels') return fs.existsSync(path.join(ch, POT)) ? path.join(ch, POT) : ch;
+  if (tree === 'pages' && fs.existsSync(path.join(ch, ASLI))) return path.join(ch, ASLI);
+  return path.join(ROOT, DIRS[tree], ...relParts(rel));
+};
+const chapterRoot = (rel) => path.join(ROOT, DIRS.panels, ...relParts(rel));
 const list = (dir, re) => { try { return fs.readdirSync(dir).filter((f) => re.test(f) && !f.startsWith('.')).sort(natural); } catch { return []; } };
 const subdirs = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.') && !d.name.startsWith('_')).map((d) => d.name).sort(natural); } catch { return []; } };
 const base = (f) => f.replace(/\.[^.]+$/, '');
@@ -77,10 +86,11 @@ function parseArgs(argv) {
 
 // ---------------------------------------------------------------- status
 function status(rel) {
-  const start = rel ? abs('panels', rel) : path.join(ROOT, DIRS.panels);
+  const start = rel ? chapterRoot(rel) : path.join(ROOT, DIRS.panels);
   const rows = [];
   const walk = (dir, parts) => {
-    const imgs = list(dir, IMG);
+    const isChapter = fs.existsSync(path.join(dir, POT));
+    const imgs = list(isChapter ? path.join(dir, POT) : dir, IMG);
     if (imgs.length) {
       const r = parts.join('/');
       const texts = imgs.filter((f) => fs.existsSync(path.join(abs('text', r), base(f) + '.txt'))).length;
@@ -88,7 +98,8 @@ function status(rel) {
       const pages = list(abs('pages', r), IMG).length;
       rows.push(`${r}  |  panel ${imgs.length}  |  halaman ${pages}  |  teks ${texts}/${imgs.length}  |  audio ${audio}/${imgs.length}`);
     }
-    for (const s of subdirs(dir)) walk(path.join(dir, s), [...parts, s]);
+    if (isChapter) return;
+    for (const s of subdirs(dir)) if (s !== POT && s !== ASLI) walk(path.join(dir, s), [...parts, s]);
   };
   walk(start, rel ? rel.split(/[\\/]+/) : []);
   console.log(rows.length ? rows.join('\n') : 'Belum ada panel.');
@@ -136,7 +147,7 @@ function wavDuration(file) {
 function resolveChapters(args) {
   if (args.from || args.to) {
     const title = args._[0];
-    const chapters = subdirs(abs('panels', title));
+    const chapters = subdirs(chapterRoot(title)).filter((c) => c !== POT && c !== ASLI);
     const a = Math.max(1, parseInt(args.from || '1', 10)), b = Math.min(chapters.length, parseInt(args.to || String(chapters.length), 10));
     return chapters.slice(a - 1, b).map((c) => `${title}/${c}`);
   }
