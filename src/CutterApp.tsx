@@ -12,7 +12,10 @@ import { recordPageCuts, suggestCutsLocal, trainCutStyle, datasetSummary, type S
 import { learnFromFolders } from './services/folderLearning';
 
 type Rects = { pageIndex: number; rects: { x: number; y: number; width: number; height: number }[] }[];
-const CATEGORIES = ['Manhwa', 'Manga', 'Manhua'];
+const CATEGORIES = ['Manhwa', 'Manga', 'Manhua', 'Webtoon', 'Komik Indonesia', 'Komik Barat', 'Lainnya'];
+const LS_CATS = 'pf-cutter-categories';
+const LS_OPEN = 'pf-cutter-open-after-save';
+const NEW = '__new__';
 const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
 /** "Chapter 9" -> "Chapter 10", "Ch 009" -> "Ch 010" */
@@ -55,7 +58,27 @@ export default function CutterApp() {
     });
   }, []);
 
+  const [customCats, setCustomCats] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(LS_CATS) || '[]'); } catch { return []; } });
+  const [newCat, setNewCat] = useState<string | null>(null);
+  const [newTitle, setNewTitle] = useState(false);
+  const [openAfterSave, setOpenAfterSave] = useState(() => localStorage.getItem(LS_OPEN) === '1');
+  const categories = useMemo(() => [...new Set([...CATEGORIES, ...customCats, ...Object.keys(info?.tree || {})])], [customCats, info]);
+  const addCategory = () => {
+    const c = (newCat || '').trim();
+    if (!c) { setNewCat(null); return; }
+    const next = [...new Set([...customCats, c])];
+    setCustomCats(next);
+    localStorage.setItem(LS_CATS, JSON.stringify(next));
+    setKategori(c);
+    setNewCat(null);
+  };
+  const movePage = (i: number, d: number) => setPages((p) => {
+    const j = i + d;
+    if (j < 0 || j >= p.length) return p;
+    const n = [...p]; [n[i], n[j]] = [n[j], n[i]]; return n;
+  });
   const titles = useMemo(() => Object.keys(info?.tree?.[kategori] || {}), [info, kategori]);
+  useEffect(() => { if (judul && !titles.includes(judul)) setNewTitle(true); }, [titles]);
   const chapters = useMemo(() => info?.tree?.[kategori]?.[judul] || [], [info, kategori, judul]);
 
   const addFiles = async (files: FileList | File[]) => {
@@ -154,6 +177,7 @@ export default function CutterApp() {
       }
       toast.success(`${res.written} panel tersimpan di ${res.panelsDir}`);
       setLastSaved(res.panelsDir);
+      if (openAfterSave) desktop!.openDir(res.panelsDir);
       setPending(null);
       setTarget(null);
       setPages([]);
@@ -214,18 +238,48 @@ export default function CutterApp() {
         <section className="space-y-5">
           <div className="grid grid-cols-3 gap-3">
             <label className="text-xs space-y-1"><span className="text-foreground/50">Kategori</span>
-              <input list="kat" className={field} value={kategori} onChange={(e) => setKategori(e.target.value)} />
-              <datalist id="kat">{[...new Set([...CATEGORIES, ...Object.keys(info?.tree || {})])].map((k) => <option key={k} value={k} />)}</datalist>
+              {newCat === null ? (
+                <select className={field} value={kategori} onChange={(e) => { if (e.target.value === NEW) setNewCat(''); else setKategori(e.target.value); }}>
+                  {categories.map((k) => <option key={k} value={k}>{k}</option>)}
+                  <option value={NEW}>+ Kategori baru...</option>
+                </select>
+              ) : (
+                <div className="flex gap-1">
+                  <input autoFocus className={field} value={newCat} placeholder="Nama kategori" onChange={(e) => setNewCat(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addCategory(); if (e.key === 'Escape') setNewCat(null); }} />
+                  <Button size="sm" className="h-11" onClick={addCategory}>OK</Button>
+                </div>
+              )}
             </label>
             <label className="text-xs space-y-1"><span className="text-foreground/50">Judul</span>
-              <input list="judul" className={field} value={judul} onChange={(e) => setJudul(e.target.value)} placeholder="Judul komik" />
-              <datalist id="judul">{titles.map((t) => <option key={t} value={t} />)}</datalist>
+              {titles.length > 0 && !newTitle ? (
+                <select className={field} value={titles.includes(judul) ? judul : ''} onChange={(e) => { if (e.target.value === NEW) { setNewTitle(true); setJudul(''); } else setJudul(e.target.value); }}>
+                  <option value="" disabled>Pilih judul...</option>
+                  {titles.map((t) => <option key={t} value={t}>{t}</option>)}
+                  <option value={NEW}>+ Judul baru...</option>
+                </select>
+              ) : (
+                <div className="flex gap-1">
+                  <input className={field} value={judul} onChange={(e) => setJudul(e.target.value)} placeholder="Judul komik" />
+                  {titles.length > 0 && <Button size="sm" variant="ghost" className="h-11" title="Pilih dari judul yang sudah ada" onClick={() => setNewTitle(false)}>Daftar</Button>}
+                </div>
+              )}
             </label>
             <label className="text-xs space-y-1"><span className="text-foreground/50">Chapter</span>
-              <input list="ch" className={field} value={chapter} onChange={(e) => setChapter(e.target.value)} />
-              <datalist id="ch">{chapters.map((c) => <option key={c} value={c} />)}</datalist>
+              <div className="flex gap-1">
+                <input className={field} value={chapter} onChange={(e) => setChapter(e.target.value)} />
+                <Button size="sm" variant="ghost" className="h-11 px-2" title="Chapter berikutnya" onClick={() => setChapter(nextChapterName(chapter))}>+1</Button>
+              </div>
             </label>
           </div>
+          {chapters.length > 0 && (
+            <div className="text-xs flex flex-wrap items-center gap-1.5">
+              <span className="text-foreground/50">Sudah ada:</span>
+              {chapters.map((c) => (
+                <button key={c} onClick={() => setChapter(c)} className={`px-2 py-0.5 rounded-full border ${c === chapter ? 'border-amber-500 text-amber-400' : 'border-border text-foreground/60 hover:border-blue-500'}`}>{c}</button>
+              ))}
+              {chapters.includes(chapter) && <span className="text-amber-400 ml-1">Chapter ini sudah ada: saat simpan bisa ditambahkan atau diganti.</span>}
+            </div>
+          )}
 
           <label
             className="block rounded-2xl border-2 border-dashed border-border hover:border-blue-500/60 p-10 text-center cursor-pointer transition-colors"
@@ -244,8 +298,18 @@ export default function CutterApp() {
                 <b>{pages.length} halaman</b>
                 <Button size="sm" variant="ghost" onClick={() => setPages([])}><RotateCcw className="w-3.5 h-3.5 mr-1" />Kosongkan</Button>
               </div>
-              <div className="flex gap-2 overflow-x-auto pb-2">
-                {pages.map((p, i) => <img key={i} src={p} className="h-28 rounded-lg border border-border/50" />)}
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3">
+                {pages.map((p, i) => (
+                  <div key={i} className="relative group rounded-xl border border-border/50 overflow-hidden bg-foreground/5">
+                    <img src={p} className="w-full h-40 object-cover object-top" />
+                    <div className="absolute top-1 left-1 text-[10px] font-bold bg-black/70 text-white rounded px-1.5">{i + 1}</div>
+                    <div className="absolute inset-x-0 bottom-0 flex justify-between bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <button className="px-2 py-1 text-white text-xs disabled:opacity-30" disabled={i === 0} onClick={() => movePage(i, -1)} title="Geser ke kiri">◀</button>
+                      <button className="px-2 py-1 text-red-300 text-xs" onClick={() => setPages((ps) => ps.filter((_, j) => j !== i))} title="Hapus halaman ini">✕</button>
+                      <button className="px-2 py-1 text-white text-xs disabled:opacity-30" disabled={i === pages.length - 1} onClick={() => movePage(i, 1)} title="Geser ke kanan">▶</button>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -282,6 +346,11 @@ export default function CutterApp() {
             </div>
           )}
 
+          <label className="flex items-center gap-2 text-xs text-foreground/60">
+            <input type="checkbox" checked={openAfterSave} onChange={(e) => { setOpenAfterSave(e.target.checked); localStorage.setItem(LS_OPEN, e.target.checked ? '1' : '0'); }} />
+            Buka folder hasil setelah menyimpan
+          </label>
+
           {busy && <div className="text-sm text-blue-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />{busy}</div>}
         </section>
 
@@ -297,6 +366,13 @@ export default function CutterApp() {
             </div>
             <Button size="sm" variant="outline" className="w-full" disabled={!!busy || !summary?.pages} onClick={train}>Latih sekarang</Button>
             <Button size="sm" variant="outline" className="w-full" disabled={!!busy} onClick={learnFolder} title="Folder berisi halaman asli + panel yang sudah kamu potong">Belajar dari folder...</Button>
+          </div>
+          <div className="rounded-2xl border border-border/50 p-5 text-xs text-foreground/60 leading-relaxed space-y-1">
+            <div className="font-bold text-foreground mb-1">Pintasan di layar potong</div>
+            <div><b>Ctrl+Z</b> batal · <b>Ctrl+Y</b> ulangi</div>
+            <div><b>Enter</b> / <b>→</b> halaman berikutnya · <b>←</b> sebelumnya</div>
+            <div><b>Delete</b> hapus kotak terakhir · <b>G</b> potong Gaya Saya</div>
+            <div><b>+</b> / <b>-</b> zoom · <b>0</b> ukuran awal</div>
           </div>
           <div className="rounded-2xl border border-border/50 p-5 text-xs text-foreground/60 leading-relaxed space-y-2">
             <div className="font-bold text-foreground">Setelah dipotong</div>

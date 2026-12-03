@@ -46,12 +46,22 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   const [lastMousePos, setLastMousePos] = useState({ x: 0, y: 0 });
   const [fitMode, setFitMode] = useState<'screen' | 'width' | 'height'>('width');
   
+  // undo / redo for the boxes of the current page
+  const undoStack = useRef<Rect[][]>([]);
+  const redoStack = useRef<Rect[][]>([]);
+  const rectsRef = useRef<Rect[]>([]);
+  rectsRef.current = currentPageRects;
+  const snapshot = () => { undoStack.current.push(rectsRef.current.map(r => ({ ...r }))); if (undoStack.current.length > 100) undoStack.current.shift(); redoStack.current = []; };
+  const undo = () => { const prev = undoStack.current.pop(); if (!prev) return; redoStack.current.push(rectsRef.current); setCurrentPageRects(prev); };
+  const redo = () => { const next = redoStack.current.pop(); if (!next) return; undoStack.current.push(rectsRef.current); setCurrentPageRects(next); };
+
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
 
   useEffect(() => {
     const existing = allRects.find(r => r.pageIndex === currentPageIndex);
     setCurrentPageRects(existing ? existing.rects : []);
+    undoStack.current = []; redoStack.current = [];
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }, [currentPageIndex, allRects]);
@@ -100,6 +110,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
 
     const target = e.target as HTMLElement;
     if (target.dataset.handle && target.dataset.index !== undefined) {
+      snapshot();
       setResizingIndex(parseInt(target.dataset.index));
       setResizeHandle(target.dataset.handle);
       return;
@@ -168,6 +179,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
         width: Math.abs(currentRect.width),
         height: Math.abs(currentRect.height)
       };
+      snapshot();
       setCurrentPageRects([...currentPageRects, normalized]);
     }
     setCurrentRect(null);
@@ -250,6 +262,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
           return inter / (a.width * a.height + b.width * b.height - inter || 1);
         };
         const free = currentPageRects.filter(r => r.id);
+        snapshot();
         setCurrentPageRects(rects.map(r => {
           let best = -1, bestIou = 0.5;
           free.forEach((o, i) => { const v = iou(r, o); if (v > bestIou) { bestIou = v; best = i; } });
@@ -265,7 +278,32 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     }
   };
 
+  // keyboard: Ctrl+Z / Ctrl+Y undo-redo, Enter or -> next page, <- previous page,
+  // Delete / Backspace removes the last box, G = "Gaya Saya", +/- zoom, 0 = fit
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return;
+      const k = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
+      else if (k === 'enter' || k === 'arrowright' || k === 'pagedown') { e.preventDefault(); handleNextRef.current(); }
+      else if (k === 'arrowleft' || k === 'pageup') { e.preventDefault(); handlePrevRef.current(); }
+      else if ((k === 'delete' || k === 'backspace') && rectsRef.current.length) { e.preventDefault(); snapshot(); setCurrentPageRects(rectsRef.current.slice(0, -1)); }
+      else if (k === 'g' && onSuggest) { e.preventDefault(); runSuggestRef.current('local-style'); }
+      else if (k === '+' || k === '=') setZoom(z => Math.min(5, z * 1.2));
+      else if (k === '-') setZoom(z => Math.max(0.2, z / 1.2));
+      else if (k === '0') { setZoom(1); setPan({ x: 0, y: 0 }); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const handleNextRef = useRef(handleNext); handleNextRef.current = handleNext;
+  const handlePrevRef = useRef(handlePrev); handlePrevRef.current = handlePrev;
+  const runSuggestRef = useRef(runSuggest); runSuggestRef.current = runSuggest;
+
   const removeRect = (index: number) => {
+    snapshot();
     setCurrentPageRects(currentPageRects.filter((_, i) => i !== index));
   };
 
