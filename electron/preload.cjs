@@ -8,8 +8,8 @@ contextBridge.exposeInMainWorld('panelflow', {
   openFolder: (which) => ipcRenderer.invoke('paths:open', which),
   chooseDataDir: () => ipcRenderer.invoke('paths:chooseDataDir'),
 
-  getSettings: () => ipcRenderer.invoke('settings:get'),
-  setApiKey: (key) => ipcRenderer.invoke('settings:setApiKey', key),
+  getAiSettings: () => ipcRenderer.invoke('settings:getAi'),
+  setAiSettings: (ai) => ipcRenderer.invoke('settings:setAi', ai),
 
   loadProject: () => ipcRenderer.invoke('project:load'),
   saveProject: (project) => ipcRenderer.invoke('project:save', project),

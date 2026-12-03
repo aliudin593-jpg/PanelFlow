@@ -29,8 +29,8 @@ export interface DesktopApi {
   getPaths(): Promise<DesktopPaths>;
   openFolder(which: keyof DesktopPaths): Promise<string>;
   chooseDataDir(): Promise<DesktopPaths | null>;
-  getSettings(): Promise<{ apiKey: string; dataDir: string }>;
-  setApiKey(key: string): Promise<boolean>;
+  getAiSettings(): Promise<Partial<import('./ai').AiSettings>>;
+  setAiSettings(ai: import('./ai').AiSettings): Promise<boolean>;
   loadProject(): Promise<Project | null>;
   saveProject(project: Project): Promise<{ assets: number }>;
   recordCuts(records: (CutRecord & { pageDataUrl?: string })[]): Promise<number>;

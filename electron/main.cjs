@@ -79,23 +79,31 @@ function registerIpc() {
     return paths();
   });
 
-  // settings (API key is encrypted with the OS keychain when available)
-  ipcMain.handle('settings:get', () => {
+  // AI settings. Secret fields (API keys) are encrypted with the OS keychain when available.
+  const SECRET_FIELDS = ['geminiKey', 'claudeKey', 'openaiKey'];
+  const enc = (v) => (safeStorage.isEncryptionAvailable() ? { enc: safeStorage.encryptString(v).toString('base64') } : { plain: v });
+  const dec = (o) => {
+    if (!o) return '';
+    if (o.enc && safeStorage.isEncryptionAvailable()) { try { return safeStorage.decryptString(Buffer.from(o.enc, 'base64')); } catch { return ''; } }
+    return o.plain || '';
+  };
+  ipcMain.handle('settings:getAi', () => {
     const s = readSettings();
-    let apiKey = '';
-    if (s.apiKeyEnc && safeStorage.isEncryptionAvailable()) {
-      try { apiKey = safeStorage.decryptString(Buffer.from(s.apiKeyEnc, 'base64')); } catch {}
-    } else if (s.apiKey) apiKey = s.apiKey;
-    return { apiKey, dataDir: paths().dataDir };
+    const ai = { ...(s.ai || {}) };
+    for (const f of SECRET_FIELDS) ai[f] = dec(ai[f]);
+    // migrate the key saved by the first desktop version
+    if (!ai.geminiKey && s.apiKeyEnc) ai.geminiKey = dec({ enc: s.apiKeyEnc });
+    return ai;
   });
-  ipcMain.handle('settings:setApiKey', (_e, key) => {
+  ipcMain.handle('settings:setAi', (_e, ai) => {
     const s = readSettings();
-    delete s.apiKey; delete s.apiKeyEnc;
-    if (key) {
-      if (safeStorage.isEncryptionAvailable()) s.apiKeyEnc = safeStorage.encryptString(key).toString('base64');
-      else s.apiKey = key;
+    const out = {};
+    for (const [k, v] of Object.entries(ai || {})) {
+      if (typeof v !== 'string') continue;
+      out[k] = SECRET_FIELDS.includes(k) ? (v ? enc(v) : null) : v;
     }
-    writeSettings(s);
+    delete s.apiKeyEnc; delete s.apiKey;
+    writeSettings({ ...s, ai: out });
     return true;
   });
 

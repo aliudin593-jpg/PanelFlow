@@ -47,8 +47,21 @@ Hasilnya di folder `release/`: `PanelFlow-Setup-<versi>.exe` (installer) dan
 npm run dev
 ```
 
-API key Gemini: isi di kolom *Gemini API Key* di aplikasi, atau di file
-`.env.local` sebagai `GEMINI_API_KEY=...`. Dapatkan key di Google AI Studio.
+## Pengaturan AI
+
+Klik ikon ⚙️ di kanan atas (atau kartu pengaturan di sidebar) lalu pilih AI
+yang menulis naskah dan metadata:
+
+- **Claude** (bawaan): Claude Opus 5.5 atau Claude Sonnet 5.5. Buat API key di
+  [platform.claude.com](https://platform.claude.com) → API Keys.
+- **Gemini**: key dari [aistudio.google.com](https://aistudio.google.com) → Get API key.
+- **Lainnya**: API apa saja yang kompatibel dengan OpenAI (OpenAI, OpenRouter,
+  Groq, Ollama lokal, ...). Isi Base URL, API key, dan nama model yang bisa
+  membaca gambar.
+
+Suara narasi (TTS) dan deteksi panel AI selalu memakai Gemini, jadi isi juga
+key Gemini kalau mau ekspor video bersuara. Key disimpan terenkripsi di aplikasi
+desktop (di website: localStorage browser).
 
 ## Belajar gaya potong kamu
 
@@ -108,6 +121,9 @@ src/
   services/cutLearning.ts   rekam potongan, pemotong XY-cut, pelatih gaya
   services/frameRenderer.ts frame video per panel (latar blur + subtitle)
   services/desktop.ts       akses aman ke API desktop (null di website)
+  services/ai.ts            pilih penyedia AI (Claude / Gemini / kompatibel OpenAI)
+  services/claude.ts        naskah & metadata dengan Claude
+  services/openaiCompat.ts  naskah & metadata lewat API kompatibel OpenAI
   services/gemini.ts        naskah, TTS, deteksi panel, deteksi "gaya saya"
 scripts/
   cut-style/            analyze & export-yolo

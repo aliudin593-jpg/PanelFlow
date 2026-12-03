@@ -70,7 +70,9 @@ import {
 
 import { Project, Panel, ComicChapter, Title, Category } from './types';
 import { fileToBase64, cropImage } from './services/imageProcessing';
-import { detectPanels, detectPanelsInMyStyle, generatePanelScripts, generateSpeech, generateSocialMetadata, setCustomGeminiApiKey } from './services/gemini';
+import { detectPanels, detectPanelsInMyStyle, generateSpeech } from './services/gemini';
+import { generatePanelScripts, generateSocialMetadata, loadAiSettings, DEFAULT_AI_SETTINGS, type AiSettings } from './services/ai';
+import { AiSettingsForm } from './components/AiSettingsForm';
 import { desktop } from './services/desktop';
 import { renderPanelFrame } from './services/frameRenderer';
 import {
@@ -189,17 +191,14 @@ export default function App() {
     })();
   }, []);
 
-  // Desktop app: restore the saved Gemini key and autosave the project to disk
+  // AI provider + API keys (saved encrypted on desktop, localStorage on web);
+  // desktop app also autosaves the project to disk
   const draftLoadedRef = useRef(false);
-  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [aiSettings, setAiSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
+  const [aiSettingsLoaded, setAiSettingsLoaded] = useState(false);
+  const [isAiSettingsOpen, setIsAiSettingsOpen] = useState(false);
   useEffect(() => {
-    if (!desktop) return;
-    desktop.getSettings().then(s => {
-      if (s.apiKey) {
-        setApiKeyInput(s.apiKey);
-        setCustomGeminiApiKey(s.apiKey);
-      }
-    }).catch(() => {});
+    loadAiSettings().then(s => { setAiSettings(s); setAiSettingsLoaded(true); }).catch(() => setAiSettingsLoaded(true));
   }, []);
   useEffect(() => {
     if (!desktop || !draftLoadedRef.current) return;
@@ -948,6 +947,7 @@ export default function App() {
          toast.error("API Quota Exhausted. Please wait a few minutes before trying again.", { duration: 5000 });
       } else {
          toast.error(`Failed to generate scripts: ${error?.message || 'Unknown error'}`);
+         if (/api key|authentication|401/i.test(error?.message || '')) setIsAiSettingsOpen(true);
       }
     } finally {
       setIsProcessing(false);
@@ -1026,6 +1026,7 @@ export default function App() {
          toast.error("API Quota Exhausted. Please wait a few minutes before trying again.", { duration: 5000 });
       } else {
          toast.error(`Failed to generate scripts: ${error?.message || 'Unknown error'}`);
+         if (/api key|authentication|401/i.test(error?.message || '')) setIsAiSettingsOpen(true);
       }
     } finally {
       setIsProcessing(false);
@@ -1721,7 +1722,7 @@ export default function App() {
                 >
                   <Brain className="w-5 h-5" />
                 </Button>
-                <Button variant="ghost" size="icon" className="text-foreground/40 hover:text-foreground hover:bg-foreground/5 rounded-full">
+                <Button variant="ghost" size="icon" title="Pengaturan AI" onClick={() => setIsAiSettingsOpen(true)} className="text-foreground/40 hover:text-foreground hover:bg-foreground/5 rounded-full">
                   <Settings className="w-5 h-5" />
                 </Button>
                 <Button
@@ -3026,24 +3027,7 @@ export default function App() {
                           </select>
                         </div>
 
-                        <div className="space-y-4">
-                          <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-foreground/40">Gemini API Key</label>
-                          <input 
-                            type="password"
-                            placeholder="Enter your Gemini API Key"
-                            className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-mono outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 text-foreground/80 transition-all placeholder:text-foreground/20"
-                            value={apiKeyInput}
-                            onChange={(e) => {
-                              setApiKeyInput(e.target.value);
-                              setCustomGeminiApiKey(e.target.value);
-                              desktop?.setApiKey(e.target.value);
-                              if (e.target.value) {
-                                toast.success('Custom API Key set', { id: 'api-key-toast', duration: 2000 });
-                              }
-                            }}
-                          />
-                          <p className="text-[10px] text-foreground/30 font-medium leading-relaxed">Required for AI TTS and panel detection. Get one from Google AI Studio.</p>
-                        </div>
+                        {aiSettingsLoaded && <AiSettingsForm key={JSON.stringify(aiSettings)} value={aiSettings} onChange={setAiSettings} />}
 
                         <Button 
                           onClick={saveDraft}
@@ -3375,6 +3359,15 @@ export default function App() {
                 Delete Chapter
               </Button>
             </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={isAiSettingsOpen} onOpenChange={setIsAiSettingsOpen}>
+          <DialogContent className="bg-background border-border text-foreground max-w-md">
+            <DialogHeader>
+              <DialogTitle className="text-foreground">Pengaturan AI</DialogTitle>
+            </DialogHeader>
+            {aiSettingsLoaded && <AiSettingsForm key={JSON.stringify(aiSettings)} value={aiSettings} onChange={s => { setAiSettings(s); setIsAiSettingsOpen(false); }} />}
           </DialogContent>
         </Dialog>
 
