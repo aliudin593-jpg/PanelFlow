@@ -24,9 +24,13 @@ interface ManualPanelSelectorProps {
   onCancel: () => void;
   /** Pre-cut the page: 'local-style' = learned offline cutter, 'gemini-style' = AI with my examples */
   onSuggest?: (pageIndex: number, source: 'local-style' | 'gemini-style') => Promise<Rect[]>;
+  /** hide the AI (Gemini) suggestion button */
+  localOnly?: boolean;
+  /** label of the button on the last page (default "Finish") */
+  finishLabel?: string;
 }
 
-export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest }: ManualPanelSelectorProps) {
+export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel }: ManualPanelSelectorProps) {
   const [suggestions, setSuggestions] = useState<Record<number, { source: SuggestionSource; rects: Rect[] }>>({});
   const [suggesting, setSuggesting] = useState<null | 'local-style' | 'gemini-style'>(null);
   const [currentPageIndex, setCurrentPageIndex] = useState(initialPageIndex);
@@ -409,7 +413,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
                   {suggesting === 'local-style' ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5 mr-1.5" />}
                   Gaya Saya
                 </Button>
-                <Button
+                {!localOnly && <Button
                   variant="ghost"
                   size="sm"
                   disabled={!!suggesting}
@@ -419,7 +423,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
                 >
                   {suggesting === 'gemini-style' ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 mr-1.5" />}
                   AI + Contoh Saya
-                </Button>
+                </Button>}
               </>
             )}
           </div>
@@ -458,7 +462,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
                 onClick={handleNext}
                 className="bg-blue-600 hover:bg-blue-700 text-white h-10 px-8 font-black uppercase tracking-[0.2em] text-[9px] rounded-lg shadow-xl shadow-blue-500/40 transition-all hover:scale-[1.02] active:scale-[0.98]"
               >
-                {currentPageIndex === images.length - 1 ? 'Finish' : 'Next'}
+                {currentPageIndex === images.length - 1 ? (finishLabel || 'Finish') : 'Next'}
               </Button>
             </div>
           </div>

@@ -26,9 +26,18 @@ export interface VideoJob {
   segments: { frame: ArrayBuffer; audio?: ArrayBuffer; audioDuration?: number | null; minDuration?: number }[];
 }
 
+export interface CutterTarget { panels: string; pages: string; existing: number }
 export interface DesktopApi {
   isDesktop: true;
   platform: string;
+  // cutting tool
+  cutterInfo(): Promise<{ root: string; last: { panelsDir: string; kategori?: string; judul?: string; chapter?: string } | null; tree: Record<string, Record<string, string[]>> }>;
+  chooseRoot(): Promise<string | null>;
+  chooseFolder(suggested?: string): Promise<string | null>;
+  targetFor(q: { kategori: string; judul: string; chapter: string }): Promise<CutterTarget>;
+  loadPages(dir: string): Promise<string[]>;
+  saveCuts(job: { panelsDir: string; pagesDir: string | null; panels: string[]; pages: string[]; mode: 'replace' | 'append'; meta: Record<string, string> }): Promise<{ written: number; panelsDir: string }>;
+  openDir(dir: string): Promise<string>;
   getPaths(): Promise<DesktopPaths>;
   openFolder(which: keyof DesktopPaths): Promise<string>;
   chooseDataDir(): Promise<DesktopPaths | null>;

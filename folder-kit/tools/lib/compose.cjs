@@ -1,0 +1,147 @@
+// Builds one still video frame per panel with ffmpeg only (no browser):
+// a blurred, colour-graded, vignetted copy of the panel fills the 16:9 screen,
+// the panel sits in the middle with a soft shadow and a thin light border, and
+// the narration is drawn as a subtitle. Also makes the chapter title cards.
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+
+function run(ffmpeg, args, cwd) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(ffmpeg, args, { cwd, windowsHide: true });
+    let err = '';
+    p.stderr.on('data', (d) => { err += d.toString(); });
+    p.on('error', reject);
+    p.on('close', (code) => (code === 0 ? resolve(err) : reject(new Error(`ffmpeg ${code}: ${err.slice(-1500)}`))));
+  });
+}
+
+/** Width/height of an image, read from ffmpeg's banner (ffmpeg-static ships without ffprobe). */
+async function imageSize(ffmpeg, file) {
+  const out = await new Promise((resolve) => {
+    const p = spawn(ffmpeg, ['-hide_banner', '-i', file], { windowsHide: true });
+    let err = '';
+    p.stderr.on('data', (d) => { err += d.toString(); });
+    p.on('close', () => resolve(err));
+    p.on('error', () => resolve(''));
+  });
+  const m = /Video:.*?(\d{2,5})x(\d{2,5})/.exec(out);
+  if (!m) throw new Error(`Tidak bisa membaca ukuran gambar: ${file}`);
+  return { w: +m[1], h: +m[2] };
+}
+
+function wrap(text, maxChars) {
+  const words = String(text).replace(/\s+/g, ' ').trim().split(' ');
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    if (line && (line + ' ' + w).length > maxChars) { lines.push(line); line = w; } else line = line ? line + ' ' + w : w;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+const filterCache = new Map();
+/** Some ffmpeg builds have no drawtext (no freetype): then frames are made without text. */
+async function hasDrawtext(ffmpeg) {
+  if (!filterCache.has(ffmpeg)) {
+    filterCache.set(ffmpeg, new Promise((resolve) => {
+      const p = spawn(ffmpeg, ['-hide_banner', '-filters'], { windowsHide: true });
+      let out = '';
+      p.stdout.on('data', (d) => { out += d.toString(); });
+      p.on('close', () => {
+        const ok = /\bdrawtext\b/.test(out);
+        if (!ok) console.warn('  (ffmpeg ini tidak punya drawtext: subtitle dan judul chapter dilewati)');
+        resolve(ok);
+      });
+      p.on('error', () => resolve(false));
+    }));
+  }
+  return filterCache.get(ffmpeg);
+}
+
+const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+
+/** Fonts tried in order when config.font is empty. */
+function findFont(preferred) {
+  const candidates = [preferred,
+    'C:\\Windows\\Fonts\\arialbd.ttf', 'C:\\Windows\\Fonts\\segoeuib.ttf', 'C:\\Windows\\Fonts\\arial.ttf',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
+    '/System/Library/Fonts/Supplemental/Arial Bold.ttf'];
+  return candidates.find((f) => f && fs.existsSync(f)) || null;
+}
+
+/**
+ * Copy the font and text into the work folder and refer to them by plain file
+ * names, so Windows paths (C:\...) never need escaping inside the filter graph.
+ */
+function prepareText(workDir, name, lines, fontFile) {
+  fs.writeFileSync(path.join(workDir, `${name}.txt`), lines.join('\n'), 'utf8');
+  const local = path.join(workDir, 'font.ttf');
+  if (fontFile && !fs.existsSync(local)) fs.copyFileSync(fontFile, local);
+  return { textfile: `${name}.txt`, fontfile: fs.existsSync(local) ? 'font.ttf' : null };
+}
+
+function background(W, H) {
+  // blurred cover copy, cinematic grade, vignette
+  return `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},scale=${even(W / 12)}:${even(H / 12)},gblur=sigma=2.5,scale=${W}:${H}:flags=bicubic,`
+    + `eq=saturation=1.35:brightness=-0.13:contrast=1.05,colorbalance=bs=0.10:bm=0.04:rh=0.07:gh=0.02`;
+}
+
+/**
+ * @param {object} o
+ * @param {string} o.ffmpeg
+ * @param {string} o.panel      input image
+ * @param {string} o.out        output PNG
+ * @param {string} o.workDir    scratch folder (font + text files)
+ * @param {number} o.width
+ * @param {number} o.height
+ * @param {string} [o.subtitle]
+ * @param {string} [o.font]
+ */
+async function composeFrame(o) {
+  const W = o.width, H = o.height, k = Math.min(W, H) / 1080;
+  const { w, h } = await imageSize(o.ffmpeg, o.panel);
+  const scale = Math.min((W * 0.88) / w, (H * 0.88) / h);
+  const fw = even(w * scale), fh = even(h * scale);
+  const x = Math.round((W - fw) / 2), y = Math.round((H - fh) / 2);
+  const b = Math.max(2, Math.round(3 * k)); // border
+  const sh = Math.round(14 * k);            // shadow offset
+  const chain = [
+    `[0:v]split=2[a][b]`,
+    `[a]${background(W, H)},drawbox=x=${x - b + sh / 2}:y=${y - b + sh}:w=${fw + 2 * b}:h=${fh + 2 * b}:color=black@0.55:t=fill,gblur=sigma=${(10 * k).toFixed(1)},vignette=angle=PI/3.6[bg]`,
+    `[b]scale=${fw}:${fh}:flags=lanczos,format=rgba,pad=${fw + 2 * b}:${fh + 2 * b}:${b}:${b}:color=white@0.6[fg]`,
+    `[bg][fg]overlay=${x - b}:${y - b}:format=auto[v]`,
+  ];
+  let last = '[v]';
+  const font = (await hasDrawtext(o.ffmpeg)) ? findFont(o.font) : null;
+  if (o.subtitle && o.subtitle.trim() && font) {
+    const fontsize = Math.round(46 * k);
+    const lines = wrap(o.subtitle, Math.max(20, Math.round((W * 0.78) / (fontsize * 0.55))));
+    const t = prepareText(o.workDir, path.basename(o.out, '.png'), lines, font);
+    chain.push(`${last}drawtext=fontfile=${t.fontfile}:textfile=${t.textfile}:fontsize=${fontsize}:fontcolor=white:borderw=${Math.round(4 * k)}:bordercolor=black@0.9:line_spacing=${Math.round(10 * k)}:x=(w-text_w)/2:y=h-text_h-${Math.round(55 * k)}[t]`);
+    last = '[t]';
+  }
+  await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.panel), '-filter_complex', chain.join(';'), '-map', last, '-frames:v', '1', path.resolve(o.out)], o.workDir);
+  return o.out;
+}
+
+/** Chapter title card over a blurred copy of the chapter's first panel. */
+async function composeTitleCard(o) {
+  const W = o.width, H = o.height, k = Math.min(W, H) / 1080;
+  const font = (await hasDrawtext(o.ffmpeg)) ? findFont(o.font) : null;
+  const chain = [`[0:v]${background(W, H)},eq=brightness=-0.12,vignette=angle=PI/3.2[bg]`];
+  let last = '[bg]';
+  if (font) {
+    const name = path.basename(o.out, '.png');
+    const t1 = prepareText(o.workDir, `${name}-t`, [o.title], font);
+    const t2 = prepareText(o.workDir, `${name}-s`, [o.subtitle || ''], font);
+    chain.push(`${last}drawtext=fontfile=${t1.fontfile}:textfile=${t1.textfile}:fontsize=${Math.round(100 * k)}:fontcolor=white:borderw=${Math.round(3 * k)}:bordercolor=black@0.6:x=(w-text_w)/2:y=(h-text_h)/2-${Math.round(40 * k)}[c1]`);
+    chain.push(`[c1]drawtext=fontfile=${t2.fontfile}:textfile=${t2.textfile}:fontsize=${Math.round(44 * k)}:fontcolor=white@0.8:x=(w-text_w)/2:y=(h/2)+${Math.round(50 * k)}[c2]`);
+    last = '[c2]';
+  }
+  await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.background), '-filter_complex', chain.join(';'), '-map', last, '-frames:v', '1', path.resolve(o.out)], o.workDir);
+  return o.out;
+}
+
+module.exports = { composeFrame, composeTitleCard, imageSize, wrap, findFont };
