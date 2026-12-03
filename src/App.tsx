@@ -78,7 +78,7 @@ import { detectPanels, detectPanelsInMyStyle } from './services/gemini';
 import { generatePanelScripts, generateSocialMetadata, generateSpeech, ttsVoiceKey, resetUsage, getUsage, loadAiSettings, DEFAULT_AI_SETTINGS, type AiSettings } from './services/ai';
 import { AiSettingsForm } from './components/AiSettingsForm';
 import { desktop } from './services/desktop';
-import { renderPanelFrame } from './services/frameRenderer';
+import { renderPanelFrame, renderTitleCard } from './services/frameRenderer';
 import {
   recordPageCuts,
   suggestCutsLocal,
@@ -1113,78 +1113,121 @@ export default function App() {
 
   // Desktop app: still frames + narration are rendered to MP4 by a local ffmpeg
   // (faster than real time, no browser recording, always MP4/H.264).
-  const handleExportVideoDesktop = async () => {
-    if (!desktop || !currentChapter) return;
+  /**
+   * Desktop export through local ffmpeg. One chapter, or several merged into one
+   * video (e.g. chapter 1-10). Rendered in parts of up to 40 panels so long
+   * videos don't run out of memory, then joined; music runs over the whole video.
+   */
+  const handleExportVideoDesktop = async (chapterIds?: string[], opts: { titleCards?: boolean } = {}) => {
+    if (!desktop) return;
+    const chapters = (chapterIds || (currentChapter ? [currentChapter.id] : []))
+      .map(id => project.chapters.find(c => c.id === id)).filter((c): c is ComicChapter => !!c && c.panels.length > 0);
+    if (!chapters.length) { toast.error('Tidak ada panel untuk diekspor.'); return; }
+    const missing = chapters.filter(c => c.panels.some(p => !p.script?.trim()));
+    if (missing.length) { toast.error(`Naskah belum lengkap di: ${missing.map(c => c.name).join(', ')}`); return; }
+    const merged = chapters.length > 1;
+    const title = project.titles.find(t => t.id === chapters[0].titleId);
+    const name = merged
+      ? `${title?.name || project.name}_${chapters[0].name}-${chapters[chapters.length - 1].name}`
+      : `${project.name}_${chapters[0].name}`;
+    const jobId = await desktop.videoBegin(name);
+    if (!jobId) return;
     setIsProcessing(true);
     setExportProgress(1);
-    const stopProgress = desktop.onVideoProgress(p => setExportProgress(50 + Math.round(p * 50)));
+    const totalPanels = chapters.reduce((n, c) => n + c.panels.length, 0);
+    let donePanels = 0;
+    const stopProgress = desktop.onVideoProgress(() => {});
+    const audioCtx = new AudioContext();
     try {
       const isVertical = project.settings.videoFormat === 'vertical';
       const res = project.settings.exportResolution || '1080p';
       const [w, h] = res === '720p' ? [1280, 720] : res === '4K' ? [3840, 2160] : [1920, 1080];
       const width = isVertical ? h : w, height = isVertical ? w : h;
-      const audioCtx = new AudioContext();
-      const panels = [...currentChapter.panels].sort((a, b) => a.order - b.order);
       const voice = ttsVoiceKey(project.settings.globalVoiceId);
-      await desktop.saveProject(project); // make sure the chapter's folders exist before saving audio
-      const segments: { frame: ArrayBuffer; audio?: ArrayBuffer; audioDuration?: number | null; minDuration?: number }[] = [];
+      await desktop.saveProject(project); // make sure the chapters' folders exist before saving audio
       const ttsFailures: string[] = [];
-      toast.info('Membuat narasi dan frame...');
-      for (let i = 0; i < panels.length; i++) {
-        const panel = panels[i];
-        let audio: ArrayBuffer | undefined, audioDuration: number | null = null;
-        if (panel.script?.trim()) {
-          try {
-            // reuse Audio/<...>/NNN.wav when the script and voice are unchanged
-            const q = { chapterId: currentChapter.id, index: i, script: panel.script, voice };
-            let buf = await desktop.getAudio(q);
-            if (!buf) {
-              const b64 = await generateSpeech(panel.script, project.settings.globalVoiceId);
-              buf = Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
-              await desktop.putAudio({ ...q, data: buf });
-            }
-            audio = buf;
-            audioDuration = (await audioCtx.decodeAudioData(buf.slice(0))).duration;
-          } catch (e: any) {
-            if (e?.message?.includes('429') || e?.message?.includes('RESOURCE_EXHAUSTED')) throw new Error('Kuota API Gemini habis. Tunggu beberapa menit lalu coba lagi.');
-            console.error('TTS failed for panel', panel.id, e);
-            ttsFailures.push(e?.message || String(e));
-          }
+      let spoken = 0;
+      type Seg = { frame: ArrayBuffer; audio?: ArrayBuffer; audioDuration?: number | null; minDuration?: number };
+      let batch: Seg[] = [];
+      const flush = async () => {
+        if (!batch.length) return;
+        await desktop!.videoPart(jobId, {
+          width, height, fps: 30, speed: project.settings.globalSpeed || 1, quality: project.settings.exportQuality, segments: batch,
+        });
+        batch = [];
+      };
+      for (const chapter of chapters) {
+        toast.info(merged ? `Menyiapkan ${chapter.name}...` : 'Membuat narasi dan frame...', { id: 'export' });
+        const panels = [...chapter.panels].sort((a, b) => a.order - b.order);
+        if (merged && opts.titleCards !== false) {
+          batch.push({ frame: await renderTitleCard(chapter.name, title?.name || '', { width, height, backgroundUrl: panels[0]?.imageUrl }), minDuration: 2 });
         }
-        const frame = await renderPanelFrame(panel.imageUrl, { width, height, subtitle: panel.script });
-        segments.push({ frame, audio, audioDuration, minDuration: panel.duration || 2 });
-        setExportProgress(Math.round(((i + 1) / panels.length) * 50));
+        for (let i = 0; i < panels.length; i++) {
+          const panel = panels[i];
+          let audio: ArrayBuffer | undefined, audioDuration: number | null = null;
+          if (panel.script?.trim()) {
+            spoken++;
+            try {
+              // reuse Audio/<...>/NNN.wav when the script and voice are unchanged
+              const q = { chapterId: chapter.id, index: i, script: panel.script, voice };
+              let buf = await desktop.getAudio(q);
+              if (!buf) {
+                const b64 = await generateSpeech(panel.script, project.settings.globalVoiceId);
+                buf = Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
+                await desktop.putAudio({ ...q, data: buf });
+              }
+              audio = buf;
+              audioDuration = (await audioCtx.decodeAudioData(buf.slice(0))).duration;
+            } catch (e: any) {
+              if (e?.message?.includes('429') || e?.message?.includes('RESOURCE_EXHAUSTED')) throw new Error('Kuota API Gemini habis. Tunggu beberapa menit lalu coba lagi.');
+              console.error('TTS failed for panel', panel.id, e);
+              ttsFailures.push(e?.message || String(e));
+            }
+          }
+          const frame = await renderPanelFrame(panel.imageUrl, { width, height, subtitle: panel.script });
+          batch.push({ frame, audio, audioDuration, minDuration: panel.duration || 2 });
+          donePanels++;
+          setExportProgress(Math.max(1, Math.round((donePanels / totalPanels) * 95)));
+          if (batch.length >= 40) await flush();
+        }
+        await desktop.pruneAudio({ chapterId: chapter.id, count: panels.length });
+        // each chapter starts a new part, so chapters join with a clean cut
+        await flush();
       }
-      await audioCtx.close();
-      await desktop.pruneAudio({ chapterId: currentChapter.id, count: panels.length });
       if (ttsFailures.length) {
-        toast.error(`Suara gagal dibuat untuk ${ttsFailures.length} panel (${ttsFailures[0].slice(0, 120)}). Cek Gemini API key di Pengaturan AI.`, { duration: 8000 });
-        if (ttsFailures.length === panels.filter(p => p.script?.trim()).length) throw new Error('Tidak ada suara yang berhasil dibuat.');
+        toast.error(`Suara gagal dibuat untuk ${ttsFailures.length} panel (${ttsFailures[0].slice(0, 120)}). Cek VoiceStudio / Pengaturan AI.`, { duration: 8000 });
+        if (ttsFailures.length === spoken) throw new Error('Tidak ada suara yang berhasil dibuat.');
       }
       let music: ArrayBuffer | undefined;
       if (project.settings.musicUrl) {
         try { music = await fetch(project.settings.musicUrl).then(r => r.arrayBuffer()); } catch (e) { console.error('Music load failed', e); }
       }
-      const result = await desktop.renderVideo({
-        name: `${project.name}_${currentChapter.name}`,
-        width, height, fps: 30,
-        speed: project.settings.globalSpeed || 1,
-        quality: project.settings.exportQuality,
-        music, musicVolume: project.settings.musicVolume,
-        segments,
-      });
-      if (result) {
-        toast.success(`Video tersimpan (${Math.round(result.duration)} detik)`);
-        confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 }, colors: ['#3b82f6', '#ffffff', '#60a5fa'] });
-      }
+      toast.info('Menggabungkan video...', { id: 'export' });
+      const result = await desktop.videoFinish(jobId, music, project.settings.musicVolume);
+      setExportProgress(100);
+      toast.success(`Video tersimpan (${Math.round(result.duration / 60)} menit ${Math.round(result.duration % 60)} detik)`, { id: 'export' });
+      confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 }, colors: ['#3b82f6', '#ffffff', '#60a5fa'] });
     } catch (error: any) {
       console.error('Desktop export error:', error);
-      toast.error('Gagal ekspor video: ' + (error?.message || error));
+      await desktop.videoCancel(jobId).catch(() => {});
+      toast.error('Gagal ekspor video: ' + (error?.message || error), { id: 'export' });
     } finally {
+      await audioCtx.close().catch(() => {});
       stopProgress();
       setIsProcessing(false);
       setExportProgress(0);
     }
+  };
+
+  // "Gabung Chapter": several chapters of one title in one video
+  const [mergeDialog, setMergeDialog] = useState<{ titleId: string; selected: Set<string>; from: string; to: string; titleCards: boolean } | null>(null);
+  const titleChapters = (titleId: string) => project.chapters.filter(c => c.titleId === titleId)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  const openMergeDialog = () => {
+    const titleId = currentChapter?.titleId || currentTitleId;
+    if (!titleId) { toast.error('Pilih judul dulu.'); return; }
+    const list = titleChapters(titleId);
+    setMergeDialog({ titleId, selected: new Set(list.map(c => c.id)), from: '1', to: String(list.length), titleCards: true });
   };
 
   const handleExportVideo = async () => {
@@ -1818,6 +1861,17 @@ export default function App() {
                 <Button variant="ghost" size="icon" title="Pengaturan AI" onClick={() => setIsAiSettingsOpen(true)} className="text-foreground/40 hover:text-foreground hover:bg-foreground/5 rounded-full">
                   <Settings className="w-5 h-5" />
                 </Button>
+                {desktop && (
+                  <Button
+                    variant="outline"
+                    onClick={openMergeDialog}
+                    disabled={isProcessing || (!currentChapter && !currentTitleId)}
+                    title="Gabungkan beberapa chapter jadi satu video"
+                    className="h-11 px-4 rounded-2xl font-bold gap-2"
+                  >
+                    <Layers className="w-4 h-4" />Gabung Chapter
+                  </Button>
+                )}
                 <Button
                   onClick={handleExportVideo}
                   disabled={isProcessing || !currentChapter || currentChapter.panels.some(p => !p.script.trim())}
@@ -3495,6 +3549,69 @@ export default function App() {
               <DialogTitle className="text-foreground">Pengaturan AI</DialogTitle>
             </DialogHeader>
             {aiSettingsLoaded && <AiSettingsForm key={JSON.stringify(aiSettings)} value={aiSettings} onChange={s => { setAiSettings(s); setIsAiSettingsOpen(false); }} />}
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={!!mergeDialog} onOpenChange={(o) => { if (!o) setMergeDialog(null); }}>
+          <DialogContent className="bg-background border-border text-foreground max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="text-foreground flex items-center gap-2"><Layers className="w-5 h-5 text-blue-400" /> Gabung Chapter jadi 1 Video</DialogTitle>
+            </DialogHeader>
+            {mergeDialog && (() => {
+              const list = titleChapters(mergeDialog.titleId);
+              const applyRange = () => {
+                const a = Math.max(1, parseInt(mergeDialog.from) || 1), b = Math.min(list.length, parseInt(mergeDialog.to) || list.length);
+                setMergeDialog({ ...mergeDialog, selected: new Set(list.slice(Math.min(a, b) - 1, Math.max(a, b)).map(c => c.id)) });
+              };
+              const picked = list.filter(c => mergeDialog.selected.has(c.id));
+              const notReady = picked.filter(c => !c.panels.length || c.panels.some(p => !p.script?.trim()));
+              return (
+                <div className="space-y-3 text-sm">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span>Urutan ke</span>
+                    <input value={mergeDialog.from} onChange={e => setMergeDialog({ ...mergeDialog, from: e.target.value })} className="w-16 h-8 rounded-lg bg-foreground/5 border border-border px-2 text-center" />
+                    <span>sampai</span>
+                    <input value={mergeDialog.to} onChange={e => setMergeDialog({ ...mergeDialog, to: e.target.value })} className="w-16 h-8 rounded-lg bg-foreground/5 border border-border px-2 text-center" />
+                    <Button size="sm" variant="outline" onClick={applyRange}>Pilih</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setMergeDialog({ ...mergeDialog, selected: new Set(list.map(c => c.id)) })}>Semua</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setMergeDialog({ ...mergeDialog, selected: new Set() })}>Kosongkan</Button>
+                  </div>
+                  <div className="max-h-[45vh] overflow-y-auto rounded-xl border border-border/50 divide-y divide-border/30">
+                    {list.map((c, i) => {
+                      const ready = c.panels.length > 0 && c.panels.every(p => p.script?.trim());
+                      return (
+                        <label key={c.id} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-foreground/5">
+                          <input type="checkbox" checked={mergeDialog.selected.has(c.id)} onChange={(e) => {
+                            const next = new Set(mergeDialog.selected);
+                            if (e.target.checked) next.add(c.id); else next.delete(c.id);
+                            setMergeDialog({ ...mergeDialog, selected: next });
+                          }} />
+                          <span className="text-foreground/40 w-6 text-right text-xs">{i + 1}</span>
+                          <span className="flex-1">{c.name}</span>
+                          <span className={`text-[10px] ${ready ? 'text-emerald-400' : 'text-amber-400'}`}>{c.panels.length} panel{ready ? '' : ' · naskah belum lengkap'}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={mergeDialog.titleCards} onChange={e => setMergeDialog({ ...mergeDialog, titleCards: e.target.checked })} />
+                    Tampilkan judul chapter (2 detik) di awal tiap chapter
+                  </label>
+                  <div className="text-xs text-foreground/60">
+                    {picked.length} chapter dipilih, {picked.reduce((n, c) => n + c.panels.length, 0)} panel. Urutan mengikuti daftar di atas.
+                    {notReady.length > 0 && <span className="text-amber-400"> Lengkapi naskah dulu: {notReady.map(c => c.name).join(', ')}.</span>}
+                  </div>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => setMergeDialog(null)}>Batal</Button>
+                    <Button
+                      disabled={!picked.length || notReady.length > 0 || isProcessing}
+                      className="bg-blue-600 hover:bg-blue-700 text-white"
+                      onClick={() => { const ids = picked.map(c => c.id); const tc = mergeDialog.titleCards; setMergeDialog(null); handleExportVideoDesktop(ids, { titleCards: tc }); }}
+                    >Ekspor Video Gabungan</Button>
+                  </DialogFooter>
+                </div>
+              );
+            })()}
           </DialogContent>
         </Dialog>
 

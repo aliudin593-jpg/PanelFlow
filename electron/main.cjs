@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const projectStore = require('./lib/projectStore.cjs');
 const cutDataset = require('./lib/cutDataset.cjs');
-const { renderVideo } = require('./lib/videoRender.cjs');
+const { renderVideo, concatParts } = require('./lib/videoRender.cjs');
 const audioStore = require('./lib/audioStore.cjs');
 const voiceStudio = require('./lib/voiceStudio.cjs');
 const folderLearn = require('./lib/folderLearn.cjs');
@@ -189,6 +189,66 @@ function registerIpc() {
   });
 
   // video export via local ffmpeg
+  // long videos (several chapters merged): rendered part by part, then joined
+  const videoJobs = new Map();
+  ipcMain.handle('video:begin', async (_e, { name }) => {
+    const defaultDir = paths().exportsDir;
+    fs.mkdirSync(defaultDir, { recursive: true });
+    const save = await dialog.showSaveDialog({
+      title: 'Simpan video',
+      defaultPath: path.join(defaultDir, `${String(name || 'panelflow').replace(/[^\w\- ]+/g, '_')}.mp4`),
+      filters: [{ name: 'MP4 video', extensions: ['mp4'] }],
+    });
+    if (save.canceled || !save.filePath) return null;
+    const id = `job-${Date.now()}`;
+    videoJobs.set(id, { tmp: fs.mkdtempSync(path.join(os.tmpdir(), 'panelflow-')), outPath: save.filePath, parts: [], duration: 0 });
+    return id;
+  });
+  ipcMain.handle('video:part', async (event, { jobId, job }) => {
+    const vj = videoJobs.get(jobId);
+    if (!vj) throw new Error('Job video tidak ditemukan');
+    const n = vj.parts.length;
+    const dir = path.join(vj.tmp, `p${n}`);
+    fs.mkdirSync(dir);
+    try {
+      const segments = job.segments.map((seg, i) => {
+        const framePath = path.join(dir, `frame-${i}.png`);
+        fs.writeFileSync(framePath, Buffer.from(seg.frame));
+        let audioPath = null;
+        if (seg.audio) { audioPath = path.join(dir, `audio-${i}.wav`); fs.writeFileSync(audioPath, Buffer.from(seg.audio)); }
+        return { framePath, audioPath, audioDuration: seg.audioDuration, minDuration: seg.minDuration };
+      });
+      const outPath = path.join(vj.tmp, `part-${String(n).padStart(4, '0')}.mp4`);
+      const r = await renderVideo({
+        ffmpegPath: ffmpegPath(), outPath, width: job.width, height: job.height, fps: job.fps || 30,
+        speed: job.speed || 1, quality: job.quality, transition: job.transition ?? 0.5, segments,
+      }, (p) => event.sender.send('video:progress', p));
+      vj.parts.push(outPath);
+      vj.duration += r.duration;
+      return { duration: r.duration };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  ipcMain.handle('video:finish', async (_e, { jobId, music, musicVolume }) => {
+    const vj = videoJobs.get(jobId);
+    if (!vj) throw new Error('Job video tidak ditemukan');
+    try {
+      let musicPath;
+      if (music) { musicPath = path.join(vj.tmp, 'music'); fs.writeFileSync(musicPath, Buffer.from(music)); }
+      await concatParts({ ffmpegPath: ffmpegPath(), parts: vj.parts, outPath: vj.outPath, workDir: vj.tmp, musicPath, musicVolume });
+      shell.showItemInFolder(vj.outPath);
+      return { outPath: vj.outPath, duration: vj.duration };
+    } finally {
+      fs.rmSync(vj.tmp, { recursive: true, force: true });
+      videoJobs.delete(jobId);
+    }
+  });
+  ipcMain.handle('video:cancel', (_e, jobId) => {
+    const vj = videoJobs.get(jobId);
+    if (vj) { fs.rmSync(vj.tmp, { recursive: true, force: true }); videoJobs.delete(jobId); }
+  });
+
   ipcMain.handle('video:render', async (event, job) => {
     const defaultDir = paths().exportsDir;
     fs.mkdirSync(defaultDir, { recursive: true });

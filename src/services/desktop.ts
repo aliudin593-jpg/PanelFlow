@@ -54,6 +54,10 @@ export interface DesktopApi {
   readImportImage(file: string): Promise<string | null>;
   recordImportedCuts(records: unknown[]): Promise<number>;
   renderVideo(job: VideoJob): Promise<{ outPath: string; duration: number } | null>;
+  videoBegin(name: string): Promise<string | null>;
+  videoPart(jobId: string, job: Omit<VideoJob, 'music' | 'musicVolume' | 'name'>): Promise<{ duration: number }>;
+  videoFinish(jobId: string, music?: ArrayBuffer, musicVolume?: number): Promise<{ outPath: string; duration: number }>;
+  videoCancel(jobId: string): Promise<void>;
   onVideoProgress(cb: (p: number) => void): () => void;
 }
 

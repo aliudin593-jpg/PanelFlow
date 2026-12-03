@@ -3,7 +3,25 @@
 // Electron imports, so it can be tested from the command line.
 const { spawn } = require('node:child_process');
 
-const TRANSITIONS = ['fade', 'slideleft', 'slideright', 'zoomin', 'slideup', 'fadeblack', 'slidedown'];
+const TRANSITIONS = ['fade', 'slideleft', 'zoomin', 'smoothleft', 'fadeblack', 'slideright', 'circleopen', 'smoothup', 'dissolve', 'slideup'];
+
+/** Slow camera moves on each still (Ken Burns), varied from panel to panel. */
+const MOTIONS = ['zoomin', 'panright', 'zoomout', 'panup', 'zoomin', 'panleft', 'zoomout', 'pandown'];
+
+/** ffmpeg filter for the camera move on a W x H still shown for L seconds. */
+function motionFilter(kind, W, H, L, Z = 0.1) {
+  const even = (e) => `trunc(${e}/2)*2`;
+  const big = `scale=${even(W * (1 + Z))}:-2`;
+  switch (kind) {
+    case 'zoomin': return `scale=w='${even(`${W}*(1+${Z}*min(t/${L.toFixed(3)},1))`)}':h=-2:eval=frame,crop=${W}:${H}`;
+    case 'zoomout': return `scale=w='${even(`${W}*(1+${Z}*max(1-t/${L.toFixed(3)},0))`)}':h=-2:eval=frame,crop=${W}:${H}`;
+    case 'panright': return `${big},crop=${W}:${H}:x='(iw-${W})*min(t/${L.toFixed(3)},1)':y='(ih-${H})/2'`;
+    case 'panleft': return `${big},crop=${W}:${H}:x='(iw-${W})*max(1-t/${L.toFixed(3)},0)':y='(ih-${H})/2'`;
+    case 'pandown': return `${big},crop=${W}:${H}:x='(iw-${W})/2':y='(ih-${H})*min(t/${L.toFixed(3)},1)'`;
+    case 'panup': return `${big},crop=${W}:${H}:x='(iw-${W})/2':y='(ih-${H})*max(1-t/${L.toFixed(3)},0)'`;
+    default: return null;
+  }
+}
 
 /**
  * Compute segment timings. Each segment is shown for `length` seconds and
@@ -82,14 +100,19 @@ function buildFfmpegArgs(job) {
   }
 
   // video: normalise every still, then chain xfades
-  job.segments.forEach((_, i) => {
-    filters.push(`[${i}:v]scale=${job.width}:${job.height}:force_original_aspect_ratio=decrease,pad=${job.width}:${job.height}:(ow-iw)/2:(oh-ih)/2:color=0x12131a,setsar=1,fps=${fps},format=yuv420p[v${i}]`);
+  // (frames already carry the blurred full-screen background, so every panel fills 16:9)
+  const motionOffset = job.motionOffset || 0;
+  job.segments.forEach((seg, i) => {
+    const fit = `scale=${job.width}:${job.height}:force_original_aspect_ratio=decrease,pad=${job.width}:${job.height}:(ow-iw)/2:(oh-ih)/2:color=0x12131a,setsar=1`;
+    const kind = job.motion === false ? null : seg.motion || MOTIONS[(i + motionOffset) % MOTIONS.length];
+    const move = kind ? motionFilter(kind, job.width, job.height, plan[i].length) : null;
+    filters.push(`[${i}:v]${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps},format=yuv420p[v${i}]`);
   });
   let last = '[v0]';
   for (let i = 1; i < job.segments.length; i++) {
     const out = `[x${i}]`;
     const offset = (plan[i].start).toFixed(3);
-    filters.push(`${last}[v${i}]xfade=transition=${TRANSITIONS[(i - 1) % TRANSITIONS.length]}:duration=${T}:offset=${offset}${out}`);
+    filters.push(`${last}[v${i}]xfade=transition=${TRANSITIONS[(i - 1 + motionOffset) % TRANSITIONS.length]}:duration=${T}:offset=${offset}${out}`);
     last = out;
   }
   const videoOut = last;
@@ -144,4 +167,37 @@ function renderVideo(job, onProgress = () => {}) {
   });
 }
 
-module.exports = { planTimeline, buildFfmpegArgs, renderVideo, TRANSITIONS };
+function runFfmpeg(ffmpegPath, args) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(ffmpegPath, args, { windowsHide: true });
+    let stderr = '';
+    proc.stderr.on('data', (b) => { stderr += b.toString(); });
+    proc.on('error', reject);
+    proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited with ${code}: ${stderr.slice(-2000)}`))));
+  });
+}
+
+/**
+ * Join parts rendered by renderVideo (same size/fps/codecs) into one MP4 without
+ * re-encoding the picture, then lay background music over the whole thing.
+ * Used to merge several chapters (e.g. 1-10) into one video.
+ */
+async function concatParts({ ffmpegPath, parts, outPath, workDir, musicPath, musicVolume }) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const list = path.join(workDir, 'parts.txt');
+  fs.writeFileSync(list, parts.map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n') + '\n');
+  const head = ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list];
+  if (!musicPath) {
+    await runFfmpeg(ffmpegPath, [...head, '-c', 'copy', '-movflags', '+faststart', outPath]);
+    return;
+  }
+  const vol = musicVolume ?? 0.3;
+  await runFfmpeg(ffmpegPath, [
+    ...head, '-stream_loop', '-1', '-i', musicPath,
+    '-filter_complex', `[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=${vol}[mus];[0:a][mus]amix=inputs=2:normalize=0:duration=first[mix]`,
+    '-map', '0:v', '-map', '[mix]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', outPath,
+  ]);
+}
+
+module.exports = { planTimeline, buildFfmpegArgs, renderVideo, concatParts, motionFilter, TRANSITIONS, MOTIONS };

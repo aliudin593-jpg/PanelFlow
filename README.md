@@ -92,7 +92,29 @@ VoiceStudio otomatis kalau belum jalan. Tombol *Cek VoiceStudio* menampilkan
 daftar suara, *Tes Suara* memutar contoh. Deteksi panel AI tetap memakai Gemini. Key disimpan terenkripsi di aplikasi
 desktop (di website: localStorage browser).
 
+## Naskah dari halaman asli + Codex cerita
+
+- Naskah dibuat dari **halaman asli**, bukan dari potongan panel. Tiap halaman dikirim sekali dengan panel kamu
+  digambar sebagai kotak bernomor (P1, P2...). Balon percakapan yang terpotong atau di luar kotak tetap dibaca dan
+  dimasukkan ke panel terdekat. Satu gambar per halaman, jadi lebih hemat token daripada satu gambar per panel.
+- **Codex** per judul (`Text/<Kategori>/<Judul>/_codex.txt`, tombol *Codex*): nama tokoh, tempat, benda, ciri fisik
+  singkat dan ringkasan cerita. Diperbarui otomatis tiap kali naskah dibuat. AI memakai nama dari codex, jadi tokoh
+  yang sudah dikenal tidak disebut "bapak tua itu". Codex masuk ke system prompt yang di-cache, chapter lama tidak dibaca ulang.
+
+## Video: gerakan, latar, dan gabung chapter
+
+- Setiap gambar diberi gerakan kamera (zoom in/out, geser) dan transisi yang bervariasi.
+- Ukuran video tetap (16:9 untuk laptop). Latarnya gambar itu sendiri, diperbesar, diburamkan, diberi warna sinematik,
+  vignette dan cahaya bokeh. Panel di tengah dengan sudut membulat dan bayangan.
+- **Gabung Chapter**: pilih chapter mana saja (mis. 1-10) dan jadikan satu video. Bisa ditambah kartu judul tiap chapter.
+  Dirender per bagian lalu digabung tanpa render ulang, musik berjalan di sepanjang video.
+
 ## Belajar gaya potong kamu
+
+**Dari folder gambar:** di dialog 🧠 pilih *Pilih folder...* dan beri folder berisi halaman asli dan panel hasil
+potongan (mis. `Judul/Chapter 1/halaman/` + `Judul/Chapter 1/panel/`, atau satu folder dengan `page-01.jpg` dan panel).
+Aplikasi mencari letak tiap panel di halamannya (offline, tanpa token) lalu melatih ulang.
+
 
 Untuk awal kamu memotong panel secara manual. Setiap kali kamu menekan
 **Finish** di editor potong, PanelFlow menyimpan:

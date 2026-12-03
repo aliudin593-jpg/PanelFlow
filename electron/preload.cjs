@@ -33,6 +33,10 @@ contextBridge.exposeInMainWorld('panelflow', {
   recordImportedCuts: (records) => ipcRenderer.invoke('cuts:recordImported', records),
 
   renderVideo: (job) => ipcRenderer.invoke('video:render', job),
+  videoBegin: (name) => ipcRenderer.invoke('video:begin', { name }),
+  videoPart: (jobId, job) => ipcRenderer.invoke('video:part', { jobId, job }),
+  videoFinish: (jobId, music, musicVolume) => ipcRenderer.invoke('video:finish', { jobId, music, musicVolume }),
+  videoCancel: (jobId) => ipcRenderer.invoke('video:cancel', jobId),
   onVideoProgress: (cb) => {
     const listener = (_e, p) => cb(p);
     ipcRenderer.on('video:progress', listener);
