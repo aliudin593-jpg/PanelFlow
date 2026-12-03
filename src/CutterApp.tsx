@@ -72,6 +72,15 @@ export default function CutterApp() {
     setKategori(c);
     setNewCat(null);
   };
+  const removeCategory = (c: string) => {
+    const next = customCats.filter((x) => x !== c);
+    setCustomCats(next);
+    localStorage.setItem(LS_CATS, JSON.stringify(next));
+    if (kategori === c) setKategori(CATEGORIES[0]);
+    toast.success(`Kategori "${c}" dihapus dari daftar`);
+  };
+  // a custom category can be removed from the list as long as no folder uses it yet
+  const removable = customCats.includes(kategori) && !CATEGORIES.includes(kategori) && !(info?.tree && kategori in info.tree);
   const movePage = (i: number, d: number) => setPages((p) => {
     const j = i + d;
     if (j < 0 || j >= p.length) return p;
@@ -80,6 +89,17 @@ export default function CutterApp() {
   const titles = useMemo(() => Object.keys(info?.tree?.[kategori] || {}), [info, kategori]);
   useEffect(() => { if (judul && !titles.includes(judul)) setNewTitle(true); }, [titles]);
   const chapters = useMemo(() => info?.tree?.[kategori]?.[judul] || [], [info, kategori, judul]);
+
+  // where the panels will go, shown before cutting
+  const [preview, setPreview] = useState<{ panels: string; existing: number } | null>(null);
+  useEffect(() => {
+    if (!desktop || !judul.trim()) { setPreview(null); return; }
+    let live = true;
+    const t = setTimeout(() => {
+      desktop!.targetFor({ kategori, judul, chapter }).then((r) => { if (live) setPreview({ panels: r.panels, existing: r.existing }); }).catch(() => {});
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [kategori, judul, chapter, info]);
 
   const addFiles = async (files: FileList | File[]) => {
     const list = [...files].sort((a, b) => natural(a.name, b.name));
@@ -98,6 +118,19 @@ export default function CutterApp() {
       setBusy(null);
     }
   };
+
+  // Ctrl+V: paste a page image copied from the browser or a screenshot tool
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (cutting) return;
+      const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/') || f.type === 'application/pdf');
+      if (!files.length) return;
+      e.preventDefault();
+      addFiles(files);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [cutting]);
 
   const loadSavedPages = async () => {
     if (!desktop || !judul.trim()) return;
@@ -221,7 +254,7 @@ export default function CutterApp() {
     );
   }
 
-  const field = 'w-full h-11 rounded-xl bg-foreground/5 border border-border px-3 text-sm outline-none focus:border-blue-500';
+  const field = 'w-full h-11 rounded-xl bg-foreground/5 border border-border px-3 text-sm outline-none focus:border-blue-500 [color-scheme:dark] [&_option]:bg-[#0b0f1a] [&_option]:text-white';
   return (
     <div className="min-h-screen bg-background text-foreground">
       <Toaster position="top-center" richColors />
@@ -237,7 +270,8 @@ export default function CutterApp() {
       <main className="max-w-5xl mx-auto p-8 grid md:grid-cols-[1fr_300px] gap-8">
         <section className="space-y-5">
           <div className="grid grid-cols-3 gap-3">
-            <label className="text-xs space-y-1"><span className="text-foreground/50">Kategori</span>
+            <label className="text-xs space-y-1"><span className="text-foreground/50 flex items-center justify-between">Kategori
+              {removable && newCat === null && <button type="button" className="text-foreground/40 hover:text-red-400" title="Hapus kategori ini dari daftar" onClick={(e) => { e.preventDefault(); removeCategory(kategori); }}>Hapus</button>}</span>
               {newCat === null ? (
                 <select className={field} value={kategori} onChange={(e) => { if (e.target.value === NEW) setNewCat(''); else setKategori(e.target.value); }}>
                   {categories.map((k) => <option key={k} value={k}>{k}</option>)}
@@ -281,6 +315,14 @@ export default function CutterApp() {
             </div>
           )}
 
+          {preview && (
+            <div className="text-xs text-foreground/50 flex flex-wrap gap-x-2">
+              <span>Disimpan ke:</span>
+              <span className="font-mono text-foreground/70 break-all">{preview.panels}</span>
+              {preview.existing > 0 && <span className="text-amber-400">({preview.existing} panel sudah ada)</span>}
+            </div>
+          )}
+
           <label
             className="block rounded-2xl border-2 border-dashed border-border hover:border-blue-500/60 p-10 text-center cursor-pointer transition-colors"
             onDragOver={(e) => e.preventDefault()}
@@ -289,7 +331,7 @@ export default function CutterApp() {
             <input type="file" multiple accept="image/*,application/pdf" className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
             <Upload className="w-8 h-8 mx-auto mb-3 text-foreground/40" />
             <div className="font-bold">Tarik halaman komik ke sini, atau klik untuk memilih</div>
-            <div className="text-xs text-foreground/50 mt-1">Gambar (PNG/JPG/WEBP) atau PDF. Urutan mengikuti nama file.</div>
+            <div className="text-xs text-foreground/50 mt-1">Gambar (PNG/JPG/WEBP) atau PDF. Urutan mengikuti nama file. Bisa juga tempel gambar dengan Ctrl+V.</div>
           </label>
 
           {pages.length > 0 && (
