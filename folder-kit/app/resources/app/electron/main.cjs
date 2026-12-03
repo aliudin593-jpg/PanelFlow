@@ -131,16 +131,30 @@ function registerIpc() {
     return r.filePaths[0];
   });
   ipcMain.handle('cutter:chooseFolder', async (_e, suggested) => {
-    // start where the last save went (not where the pages were opened from); fall back to <root>\Panels
-    const existing = (p) => { let d = p; while (d && !fs.existsSync(d)) { const up = path.dirname(d); if (up === d) return null; d = up; } return d || null; };
+    // open where the last chapter was saved: inside its title folder, so the next chapter is one click away
     const last = readSettings().lastSaveDir;
     const panelsRoot = path.join(root(), 'Panels');
     let start = null;
-    if (last && fs.existsSync(last)) start = path.dirname(path.dirname(last)); // the Kategori folder (last save = ...\<Kategori>\<Judul>\<Chapter>)
-    if (!start) start = existing(suggested) && suggested && fs.existsSync(suggested) ? suggested : null;
+    if (suggested && fs.existsSync(suggested)) start = suggested;
+    else if (last && fs.existsSync(path.dirname(last))) start = path.dirname(last);
     if (!start) { fs.mkdirSync(panelsRoot, { recursive: true }); start = panelsRoot; }
-    const r = await dialog.showOpenDialog({ title: 'Simpan potongan ke folder...', defaultPath: start + path.sep, properties: ['openDirectory', 'createDirectory'] });
+    const r = await dialog.showOpenDialog({ title: 'Pilih / buat folder Chapter (masuk ke foldernya lalu klik Select Folder)', defaultPath: start + path.sep, buttonLabel: 'Pilih folder ini', properties: ['openDirectory', 'createDirectory', 'promptToCreate'] });
     return r.canceled ? null : r.filePaths[0] || null;
+  });
+  /** A picked folder is the chapter folder; Potongan / Asli live inside it. */
+  ipcMain.handle('cutter:inspect', (_e, picked) => {
+    let ch = path.resolve(String(picked || ''));
+    if ([POT, ASLI].map((x) => x.toLowerCase()).includes(path.basename(ch).toLowerCase())) ch = path.dirname(ch);
+    const panels = path.join(ch, POT), pages = path.join(ch, ASLI);
+    const numbered = /^\d+\.(png|jpe?g|webp)$/i;
+    // panels saved by older versions straight into the chapter folder count too (they get moved on next start)
+    const existing = images(panels).filter((f) => numbered.test(f)).length;
+    const pagesExisting = images(pages).length;
+    // Kategori / Judul / Chapter = the folder names (relative to Panels when inside it)
+    const rel = path.relative(path.join(root(), 'Panels'), ch);
+    const segs = (!rel.startsWith('..') && !path.isAbsolute(rel) ? rel : ch).split(/[\\/]+/).filter(Boolean);
+    const chapter = segs[segs.length - 1] || '', judul = segs[segs.length - 2] || '', kategori = segs.length >= 3 ? segs[segs.length - 3] : '';
+    return { chapterDir: ch, panels, pages, existing, pagesExisting, meta: { kategori, judul, chapter } };
   });
   ipcMain.handle('cutter:targetFor', (_e, { kategori, judul, chapter }) => {
     const rel = [safeName(kategori, 'Tanpa Kategori'), safeName(judul, 'Tanpa Judul'), safeName(chapter, 'Chapter')];

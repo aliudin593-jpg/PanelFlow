@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('panelflow', {
   chooseRoot: () => ipcRenderer.invoke('cutter:chooseRoot'),
   chooseFolder: (suggested) => ipcRenderer.invoke('cutter:chooseFolder', suggested),
   targetFor: (q) => ipcRenderer.invoke('cutter:targetFor', q),
+  inspectFolder: (dir) => ipcRenderer.invoke('cutter:inspect', dir),
   loadPages: (dir) => ipcRenderer.invoke('cutter:loadPages', dir),
   saveCuts: (job) => ipcRenderer.invoke('cutter:save', job),
   openDir: (dir) => ipcRenderer.invoke('cutter:open', dir),

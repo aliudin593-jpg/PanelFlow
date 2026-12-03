@@ -35,6 +35,7 @@ export interface DesktopApi {
   chooseRoot(): Promise<string | null>;
   chooseFolder(suggested?: string): Promise<string | null>;
   targetFor(q: { kategori: string; judul: string; chapter: string }): Promise<CutterTarget>;
+  inspectFolder(dir: string): Promise<{ chapterDir: string; panels: string; pages: string; existing: number; pagesExisting: number; meta: { kategori: string; judul: string; chapter: string } }>;
   loadPages(dir: string): Promise<string[]>;
   saveCuts(job: { panelsDir: string; pagesDir: string | null; panels: string[]; pages: string[]; mode: 'replace' | 'append'; meta: Record<string, string> }): Promise<{ written: number; panelsDir: string }>;
   openDir(dir: string): Promise<string>;
