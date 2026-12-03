@@ -185,6 +185,16 @@ function registerIpc() {
     await shell.trashItem(p);
     return true;
   });
+  ipcMain.handle('explorer:trashMany', async (e, dirs) => {
+    const ps = (dirs || []).map((d) => inside(d)).filter((p) => p !== path.resolve(panelsRoot()));
+    if (!ps.length) return 0;
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const names = ps.map((p) => path.basename(p));
+    const r = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Hapus', 'Batal'], defaultId: 1, cancelId: 1, title: 'Hapus folder', message: `Hapus ${ps.length} folder beserta isinya?`, detail: names.slice(0, 12).join(', ') + (names.length > 12 ? ' ...' : '') + '\n\nFolder dipindahkan ke Recycle Bin, jadi masih bisa dikembalikan.' });
+    if (r.response !== 0) return 0;
+    for (const p of ps) await shell.trashItem(p);
+    return ps.length;
+  });
   ipcMain.handle('explorer:search', (_e, q) => {
     const needle = String(q || '').trim().toLowerCase();
     if (!needle) return [];
@@ -266,6 +276,86 @@ function registerIpc() {
     fs.mkdirSync(toolsDir(), { recursive: true });
     fs.writeFileSync(f, JSON.stringify(all, null, 2));
     return true;
+  });
+
+  // ---------------- "Buat video" from the app: Claude Code (claude -p) on this laptop does the work,
+  // with the user's own Claude login (no API key), following CLAUDE.md in the PanelFlow folder.
+  let agent = null; // { proc, id }
+  const findClaude = () => {
+    const st = readSettings();
+    const home = process.env.USERPROFILE || process.env.HOME || '';
+    const cands = [st.claudePath,
+      path.join(home, '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude'),
+      path.join(process.env.APPDATA || '', 'npm', 'claude.cmd'),
+      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'claude', 'claude.exe')].filter(Boolean);
+    for (const c of cands) if (fs.existsSync(c)) return c;
+    try {
+      const out = require('node:child_process').execFileSync(process.platform === 'win32' ? 'where' : 'which', ['claude'], { encoding: 'utf8', windowsHide: true });
+      const first = out.split(/\r?\n/).map((x) => x.trim()).find((x) => x && fs.existsSync(x));
+      if (first) return first;
+    } catch { /* not on PATH */ }
+    return null;
+  };
+  const beep3 = () => { let n = 0; const t = setInterval(() => { shell.beep(); if (++n >= 3) clearInterval(t); }, 450); };
+  ipcMain.handle('agent:status', () => ({ claude: findClaude(), running: !!agent }));
+  ipcMain.handle('agent:stop', () => { if (agent) { try { agent.proc.kill(); } catch {} } return true; });
+  ipcMain.handle('agent:run', (e, { chapters, merge, outName }) => {
+    if (agent) throw new Error('Masih ada pekerjaan yang berjalan.');
+    const claude = findClaude();
+    if (!claude) throw new Error('Claude Code belum terpasang di laptop ini (perintah "claude" tidak ditemukan).');
+    const rels = (chapters || []).map((d) => path.relative(panelsRoot(), inside(d)).split(/[\\/]+/).join('/')).filter(Boolean);
+    if (!rels.length) throw new Error('Pilih chapter dulu.');
+    const list = rels.map((r) => `- ${r}`).join('\n');
+    const prompt = [
+      'Kamu bekerja di folder PanelFlow ini. Ikuti CLAUDE.md di folder ini dengan teliti.',
+      'Permintaan dari aplikasi PanelFlow (tombol "Buat video"):',
+      list,
+      '',
+      '1. Untuk setiap chapter di atas yang naskahnya belum lengkap: jalankan alur "buat naskah" dari CLAUDE.md',
+      '   (baca halaman asli di folder Asli, tulis Teks\\...\\NN.txt per panel, perbarui _codex.txt judulnya).',
+      '   Chapter yang naskahnya sudah lengkap jangan ditulis ulang.',
+      `2. Lalu buat videonya dengan tools\\panelflow.cmd video ${merge && rels.length > 1 ? '(gabungkan semua chapter di atas jadi SATU video, urut seperti daftar)' : '(satu video per chapter)'}${outName ? ` dengan --out "${outName}"` : ''}.`,
+      '   Suara: jangan tanya, panelflow.cmd sudah memakai suara judul dari tools\\suara-judul.json.',
+      '3. Selesai: tulis ringkasan singkat (chapter apa saja, lokasi file video).',
+      'Jangan bertanya apa pun: tidak ada orang yang bisa menjawab. Kalau ada yang tidak bisa dikerjakan, tulis alasannya di ringkasan.',
+    ].join('\n');
+    const args = ['-p', '--output-format', 'stream-json', '--verbose',
+      '--permission-mode', 'acceptEdits',
+      '--allowedTools', 'Read,Write,Edit,Glob,Grep,TodoWrite,Bash(tools\\panelflow.cmd:*),Bash(tools/panelflow.cmd:*),Bash(./tools/panelflow.cmd:*),Bash(.\\tools\\panelflow.cmd:*),Bash(cmd //c tools\\panelflow.cmd:*),Bash(cmd /c tools\\panelflow.cmd:*),Bash(node tools/pf.cjs:*),Bash(node tools\\pf.cjs:*),Bash(ls:*),Bash(dir:*)'];
+    const isCmd = /\.cmd$/i.test(claude);
+    const proc = require('node:child_process').spawn(isCmd ? `"${claude}"` : claude, isCmd ? args.map((a) => (/[\s(),\\*]/.test(a) ? `"${a}"` : a)) : args, { cwd: root(), shell: isCmd, windowsHide: true, env: { ...process.env } });
+    const id = Date.now();
+    agent = { proc, id };
+    const send = (ev) => { try { e.sender.send('agent:event', { id, ...ev }); } catch { /* window closed */ } };
+    const logDir = path.join(root(), '.belajar-potong', 'logs'); fs.mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, `video-${id}.log`);
+    send({ type: 'start', chapters: rels, logFile });
+    let buf = '';
+    proc.stdout.on('data', (d) => {
+      fs.appendFileSync(logFile, d);
+      buf += d.toString();
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        try {
+          const m = JSON.parse(line);
+          if (m.type === 'assistant') for (const c of m.message?.content || []) {
+            if (c.type === 'text' && c.text.trim()) send({ type: 'text', text: c.text.trim() });
+            if (c.type === 'tool_use') {
+              const inp = c.input || {};
+              const what = inp.command || inp.file_path || inp.pattern || inp.path || '';
+              send({ type: 'tool', text: `${c.name}${what ? ': ' + String(what).replace(root(), '').slice(0, 160) : ''}` });
+            }
+          } else if (m.type === 'result') send({ type: 'result', text: m.result || '', ok: !m.is_error });
+        } catch { send({ type: 'text', text: line.slice(0, 300) }); }
+      }
+    });
+    proc.stderr.on('data', (d) => { fs.appendFileSync(logFile, d); send({ type: 'error', text: d.toString().slice(0, 500) }); });
+    proc.on('error', (err) => { send({ type: 'error', text: err.message }); });
+    proc.on('close', (code) => { agent = null; send({ type: 'end', code }); beep3(); });
+    proc.stdin.write(prompt); proc.stdin.end();
+    return { id, chapters: rels };
   });
 
   ipcMain.handle('explorer:open', (_e, dir) => shell.openPath(inside(dir)));

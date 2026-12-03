@@ -12,6 +12,7 @@ import { recordPageCuts, suggestCutsLocal, trainCutStyle, datasetSummary, type S
 import { learnFromFolders } from './services/folderLearning';
 import { LibraryView } from './components/LibraryView';
 import { VoicePicker } from './components/VoicePicker';
+import { VideoJob } from './components/VideoJob';
 import type { ExplorerListing } from './services/desktop';
 
 type Rects = { pageIndex: number; rects: { x: number; y: number; width: number; height: number }[] }[];
@@ -64,6 +65,7 @@ export default function CutterApp() {
 
   // Library position: Panels\<Kategori>\<Judul>; the chapter folder is made automatically on save
   const [libDir, setLibDir] = useState<string | null>(null);
+  const [videoReq, setVideoReq] = useState<string[] | null>(null);
   const [libKey, setLibKey] = useState(0);
   const [listing, setListing] = useState<ExplorerListing | null>(null);
   const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
@@ -249,7 +251,8 @@ export default function CutterApp() {
 
       <main className="w-full px-6 py-5 grid lg:grid-cols-[1fr_280px] gap-6">
         <section className="space-y-5">
-          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} />}
+          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} />}
+          <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
 
           {titleDir ? (
             <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">
@@ -361,10 +364,12 @@ export default function CutterApp() {
             <div><b>✕</b> atau pilih kotak + <b>Delete</b> hapus kotak · <b>G</b> potong Gaya Saya</div>
             <div><b>Roda mouse</b> gulir · <b>Spasi</b>+geser pindah · <b>Ctrl</b>+roda zoom</div>
             <div><b>+</b> / <b>-</b> zoom · <b>0</b> ukuran awal</div>
+            <div className="pt-1 font-bold text-foreground">Di Library</div>
+            <div>Centang kotak di kartu, atau <b>Ctrl</b>/<b>Shift</b>+klik, untuk memilih banyak. Lalu <b>Buat video</b> atau <b>Hapus</b>.</div>
           </div>
           <div className="rounded-2xl border border-border/50 p-5 text-xs text-foreground/60 leading-relaxed space-y-2">
             <div className="font-bold text-foreground">Setelah dipotong</div>
-            <div>Naskah, suara dan video dibuat lewat chat. Contoh: "buat naskah {meta.kategori && meta.judul ? `${meta.kategori}/${meta.judul}/${meta.chapter}` : 'Manhwa/Judul/Chapter 1'}" lalu "buat video".</div>
+            <div>Pilih chapter di Library lalu klik <b>Buat video</b>: Claude di laptop ini menulis naskah, membuat suara dan video. Bisa juga lewat chat. Contoh: "buat naskah {meta.kategori && meta.judul ? `${meta.kategori}/${meta.judul}/${meta.chapter}` : 'Manhwa/Judul/Chapter 1'}" lalu "buat video".</div>
           </div>
         </aside>
       </main>
