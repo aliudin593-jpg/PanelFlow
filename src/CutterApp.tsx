@@ -84,15 +84,44 @@ export default function CutterApp() {
   }, [info]);
   const titleDir = listing && listing.crumbs.length === 3 ? listing.dir : null;
   const sepOf = (p: string) => (p.includes('\\') ? '\\' : '/');
+  const cleanName = (n: string) => n.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '');
+  // no title open in the Library: cut first, then pick Kategori / Judul in the save box (new ones are created)
+  const [pick, setPick] = useState({ kategori: '', judul: '' });
+  const [cats, setCats] = useState<string[]>([]);
+  const [titles, setTitles] = useState<string[]>([]);
+  const [pickChapters, setPickChapters] = useState<string[]>([]);
+  const pickTitleDir = !titleDir && info && cleanName(pick.kategori) && cleanName(pick.judul)
+    ? [info.panelsRoot, cleanName(pick.kategori), cleanName(pick.judul)].join(sepOf(info.panelsRoot)) : null;
+  const saveTitleDir = titleDir || pickTitleDir;
+  useEffect(() => {
+    if (!pending || titleDir || !info) return;
+    desktop!.explorerList(info.panelsRoot).then((l) => {
+      const names = l.folders.map((f) => f.name);
+      setCats(names);
+      const here = listing && listing.crumbs.length >= 2 ? listing.crumbs[1].name : '';
+      const onlyTitle = listing && listing.crumbs.length === 2 && listing.folders.length === 1 ? listing.folders[0].name : '';
+      setPick((p) => ({ kategori: p.kategori || here || info.last?.kategori || names[0] || 'Manga', judul: p.judul || onlyTitle }));
+    }).catch(() => {});
+  }, [!!pending, titleDir, info]);
+  useEffect(() => {
+    if (!info || !cleanName(pick.kategori)) { setTitles([]); return; }
+    const dir = [info.panelsRoot, cleanName(pick.kategori)].join(sepOf(info.panelsRoot));
+    desktop!.explorerList(dir).then((l) => setTitles(l.crumbs.length === 2 ? l.folders.map((f) => f.name) : [])).catch(() => setTitles([]));
+  }, [pick.kategori, info]);
+  useEffect(() => {
+    if (!pickTitleDir) { setPickChapters([]); return; }
+    desktop!.explorerList(pickTitleDir).then((l) => setPickChapters(l.crumbs.length === 3 ? l.folders.map((f) => f.name) : [])).catch(() => setPickChapters([]));
+  }, [pickTitleDir]);
   // next chapter name from the chapters already there ("Chapter 9" -> "Chapter 10")
   useEffect(() => {
     if (selectedChapter) { setChapterName(selectedChapter.split(/[\\/]/).pop() || ''); return; }
-    if (!titleDir || !listing) return;
-    const names = listing.folders.map((f) => f.name).sort(natural);
+    if (!saveTitleDir) return;
+    if (titleDir && !listing) return;
+    const names = (titleDir ? listing!.folders.map((f) => f.name) : pickChapters).sort(natural);
     const withNum = names.filter((n) => /\d/.test(n));
     setChapterName(withNum.length ? nextChapterName(withNum[withNum.length - 1]) : 'Chapter 1');
-  }, [titleDir, listing, selectedChapter]);
-  const chapterDir = selectedChapter || (titleDir && chapterName.trim() ? titleDir + sepOf(titleDir) + chapterName.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '') : null);
+  }, [saveTitleDir, listing, selectedChapter, pickChapters]);
+  const chapterDir = selectedChapter || (saveTitleDir && chapterName.trim() ? saveTitleDir + sepOf(saveTitleDir) + chapterName.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '') : null);
   // keep the save target in step
   useEffect(() => {
     if (!chapterDir) { setTarget(null); return; }
@@ -141,7 +170,6 @@ export default function CutterApp() {
   };
 
   const startCutting = () => {
-    if (!titleDir) { toast.error('Buka dulu judulnya di Library.'); return; }
     if (!pages.length) { toast.error('Tambahkan halaman dulu.'); return; }
     setCutting(true);
   };
@@ -204,6 +232,7 @@ export default function CutterApp() {
       setTarget(null);
       setPages([]);
       setSelectedChapter(null);
+      if (!titleDir && pickTitleDir) { setLibDir(pickTitleDir); setPick({ kategori: pick.kategori, judul: '' }); }
       setLibKey((k) => k + 1);
       await refresh();
     } catch (e: any) {
@@ -280,7 +309,7 @@ export default function CutterApp() {
               <div className="ml-auto"><VoicePicker titleDir={titleDir} /></div>
             </div>
           ) : (
-            <div className="rounded-2xl border border-dashed border-border px-4 py-3 text-sm text-foreground/50">Buka kategori lalu judulnya di Library di atas, lalu masukkan halaman chapter di bawah.</div>
+            <div className="rounded-2xl border border-dashed border-border px-4 py-3 text-sm text-foreground/50">Masukkan halaman lalu klik <b>Mulai Potong</b>. Judul dan chapter tujuan dipilih saat menyimpan (atau buka dulu judulnya di Library di atas).</div>
           )}
 
           <label
@@ -317,7 +346,7 @@ export default function CutterApp() {
           )}
 
           <div className="flex flex-wrap gap-3">
-            <Button disabled={!!busy || !pages.length || !titleDir} onClick={startCutting} className="h-12 px-8 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold">
+            <Button disabled={!!busy || !pages.length} onClick={startCutting} className="h-12 px-8 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold">
               <Scissors className="w-4 h-4 mr-2" />Mulai Potong
             </Button>
             <Button variant="outline" disabled={!!busy || !selectedChapter} onClick={loadSavedPages} className="h-12 rounded-2xl" title="Muat halaman asli chapter yang dipilih di Library, untuk dipotong ulang">
@@ -329,6 +358,21 @@ export default function CutterApp() {
           {pending && (
             <div className="rounded-2xl border border-blue-500/40 bg-blue-500/5 p-5 space-y-3">
               <div className="font-bold flex items-center gap-2"><Save className="w-4 h-4" />Simpan {pending.panels.length} panel</div>
+              {!titleDir && !selectedChapter && (
+                <div className="grid sm:grid-cols-3 gap-2 text-sm">
+                  <label className="space-y-1"><span className="text-xs text-foreground/50">Kategori</span>
+                    <input list="pf-cats" value={pick.kategori} onChange={(e) => setPick({ kategori: e.target.value, judul: '' })} className={field} placeholder="Manga / Manhwa / Manhua" />
+                    <datalist id="pf-cats">{cats.map((c) => <option key={c} value={c} />)}</datalist>
+                  </label>
+                  <label className="space-y-1"><span className="text-xs text-foreground/50">Judul</span>
+                    <input list="pf-titles" value={pick.judul} onChange={(e) => setPick((p) => ({ ...p, judul: e.target.value }))} className={field} placeholder="pilih atau ketik judul baru" autoFocus />
+                    <datalist id="pf-titles">{titles.map((c) => <option key={c} value={c} />)}</datalist>
+                  </label>
+                  <label className="space-y-1"><span className="text-xs text-foreground/50">Chapter</span>
+                    <input value={chapterName} onChange={(e) => setChapterName(e.target.value)} className={field} />
+                  </label>
+                </div>
+              )}
               {target ? (
                 <div className="text-xs space-y-1">
                   <div className="text-foreground/50">Ke chapter:</div>
@@ -336,7 +380,7 @@ export default function CutterApp() {
                   <div className="text-foreground/50">Panel masuk ke <span className="font-mono">Potongan</span>, strip panjang aslinya ke <span className="font-mono">Asli</span> (dipakai AI untuk memahami cerita).</div>
                 </div>
               ) : (
-                <div className="text-xs text-amber-400">Buka judulnya di Library dan isi nama chapter, lalu klik Simpan.</div>
+                <div className="text-xs text-amber-400">Isi judul dan chapter di atas, lalu klik Simpan. Folder yang belum ada dibuat otomatis.</div>
               )}
               {target && target.existing > 0 && (
                 <div className="flex gap-4 text-xs">
