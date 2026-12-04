@@ -18,15 +18,19 @@ async function isUp(baseUrl) {
 }
 
 /** Make sure VoiceStudio's engine answers; launch the app if needed (up to ~90 s). */
+let failedAt = 0; // one slow start per run: later chapters fail fast instead of waiting again
 async function ensureRunning({ baseUrl, exePath }) {
   if (await isUp(baseUrl)) return { started: false };
+  if (Date.now() - failedAt < 5 * 60 * 1000) throw new Error('VoiceStudio belum siap. Buka VoiceStudio, tunggu sampai engine-nya siap, lalu buat videonya lagi.');
   if (!exePath || !fs.existsSync(exePath)) throw new Error(`VoiceStudio tidak berjalan dan aplikasinya tidak ditemukan di "${exePath}". Buka VoiceStudio dulu atau perbaiki lokasinya di Pengaturan AI.`);
   spawn(exePath, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
-  for (let i = 0; i < 45; i++) {
+  console.log('Membuka VoiceStudio, menunggu engine siap (maks. 3 menit)...');
+  for (let i = 0; i < 90; i++) {
     await sleep(2000);
     if (await isUp(baseUrl)) return { started: true };
   }
-  throw new Error('VoiceStudio sudah dibuka tapi engine-nya belum siap. Coba lagi sebentar lagi.');
+  failedAt = Date.now();
+  throw new Error('VoiceStudio sudah dibuka tapi engine-nya belum siap setelah 3 menit. Buka VoiceStudio, tunggu sampai engine-nya siap, lalu buat videonya lagi.');
 }
 
 /** Read VoiceStudio's OpenAPI document and pick out speech/voice endpoints. */

@@ -430,12 +430,12 @@ function registerIpc() {
     const logFile = path.join(logDir, `render-${id}.log`);
     send({ type: 'start', chapters: rels, logFile, kind: 'render' });
     const outs = [];
-    let stopped = false;
+    let stopped = false, vsFail = null;
     const next = (i) => {
-      if (stopped || i >= jobs.length) {
+      if (stopped || vsFail || i >= jobs.length) {
         agent = null;
-        const ok = !stopped && outs.length === jobs.length;
-        send({ type: 'result', ok, text: ok ? `Video selesai:\n${outs.join('\n')}` : stopped ? 'Dihentikan.' : 'Ada video yang gagal dibuat, lihat log di atas.' });
+        const ok = !stopped && !vsFail && outs.length === jobs.length;
+        send({ type: 'result', ok, text: ok ? `Video selesai:\n${outs.join('\n')}` : stopped ? 'Dihentikan.' : vsFail ? `${vsFail}${outs.length ? `\nSudah jadi: ${outs.join(', ')}` : ''}` : 'Ada video yang gagal dibuat, lihat log di atas.' });
         send({ type: 'end', code: ok ? 0 : 1 }); beep3(); return;
       }
       const proc = require('node:child_process').spawn(process.execPath, [pf, 'video', ...jobs[i]], { cwd: root(), windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
@@ -445,6 +445,7 @@ function registerIpc() {
         for (const line of d.toString().split(/\r?\n/)) {
           const t = line.trim(); if (!t) continue;
           const m = /^SELESAI: (.+?\.mp4)/.exec(t); if (m) outs.push(m[1]);
+          if (/VoiceStudio (tidak berjalan|.*belum siap)/i.test(t)) vsFail = t.replace(/^GAGAL:\s*/, '');
           send({ type: /^GAGAL/.test(t) ? 'error' : 'text', text: t.slice(0, 300) });
         }
       };

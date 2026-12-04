@@ -24,6 +24,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
   const [merge, setMerge] = useState(true);
   const [outName, setOutName] = useState('');
   const [claude, setClaude] = useState<string | null | undefined>(undefined);
+  const [vsOnline, setVsOnline] = useState<boolean | null>(null);
   const [events, setEvents] = useState<Ev[]>([]);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [open, setOpen] = useState(true);
@@ -58,6 +59,8 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
   useEffect(() => {
     if (!request) return;
     setPhase((p) => { if (p === 'running' || p === 'review') { setAskQueue(true); return p; } return 'ask'; }); setMerge(request.length > 1); setMissing(null); setOutName('');
+    setVsOnline(null);
+    desktop!.voicesGet({ titleDir: request[0].replace(/[\\/][^\\/]+[\\/]?$/, '') }).then((v) => setVsOnline(v.online)).catch(() => setVsOnline(false));
     Promise.all(request.map((d) => desktop!.scriptGet(d, { thumbs: false }).catch(() => null)))
       .then((all) => setMissing(all.reduce((n, sc) => n + (sc ? sc.items.filter((i) => !i.text).length : 1), 0)));
   }, [request]);
@@ -201,6 +204,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
               : <>Naskah semua chapter sudah lengkap{review ? ', jadi langsung ditampilkan untuk dicek.' : ', jadi langsung dibuat suara dan videonya (tidak memakai kuota Claude).'}</>}
             {' '}Hasil masuk ke folder <b>Video</b>; laptop berbunyi 3x saat selesai.
           </div>
+          {vsOnline === false && <div className="text-xs text-amber-400 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" /><span>VoiceStudio belum berjalan. Aplikasi membukanya otomatis (bisa 1–3 menit), tapi lebih cepat kalau Anda buka VoiceStudio dulu sampai engine-nya siap.</span></div>}
           {claude === null && needClaude && <div className="text-xs text-amber-400 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0" /><span>Claude Code belum terpasang, jadi naskah belum bisa ditulis otomatis. Klik <b>Tulis naskah sendiri</b> untuk mengetik naskahnya di sini, lalu buat videonya.</span></div>}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>Batal</Button>
