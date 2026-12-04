@@ -215,6 +215,7 @@ function registerIpc() {
     const walk = (d, depth) => {
       if (out.length >= 60 || depth > 6) return;
       for (const n of subdirs(d)) {
+        if (out.length >= 60) return;
         if (isHelper(n)) continue;
         const full = path.join(d, n);
         if (n.toLowerCase().includes(needle)) out.push({ ...folderInfo(d, n), rel: path.relative(base, full) });

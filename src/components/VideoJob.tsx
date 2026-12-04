@@ -28,6 +28,19 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [open, setOpen] = useState(true);
   const logRef = useRef<HTMLDivElement>(null);
+  // queue: "Buat video" while a job runs adds it here; it starts by itself when the current one ends
+  type QJob = { chapters: string[]; merge: boolean; outName?: string; needClaude: boolean };
+  const [queue, setQueue] = useState<QJob[]>([]);
+  const queueRef = useRef<QJob[]>([]);
+  const setQ = (q: QJob[]) => { queueRef.current = q; setQueue(q); };
+  const claudeRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => { claudeRef.current = claude; }, [claude]);
+  const [askQueue, setAskQueue] = useState(false);
+  const runQueued = async (j: QJob) => {
+    jobRef.current = j;
+    try { if (j.needClaude && claudeRef.current) await desktop!.agentRun({ chapters: j.chapters, merge: j.merge, outName: j.outName }); else await desktop!.renderRun(j); }
+    catch (e: any) { toast.error(e?.message || String(e)); }
+  };
 
   useEffect(() => { desktop!.agentStatus().then((s) => { setClaude(s.claude); if (s.running) setPhase('running'); }).catch(() => setClaude(null)); }, []);
   useEffect(() => desktop!.onAgentEvent((ev) => {
@@ -36,13 +49,15 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
     if (ev.type === 'end') {
       if (kindRef.current === 'script' && ev.code === 0 && jobRef.current) { openReview(jobRef.current.chapters); return; }
       setPhase('done'); setResult((r) => r || { ok: ev.code === 0, text: ev.code === 0 ? 'Selesai.' : `Berhenti (kode ${ev.code}).` });
+      const [next, ...rest] = queueRef.current;
+      if (next) { setQ(rest); setTimeout(() => runQueued(next), 1500); }
     }
     setEvents((cur) => [...cur.slice(-300), ev]);
   }), []);
   useEffect(() => { logRef.current?.scrollTo({ top: logRef.current.scrollHeight }); }, [events]);
   useEffect(() => {
     if (!request) return;
-    setPhase((p) => (p === 'running' || p === 'review' ? p : 'ask')); setMerge(request.length > 1); setMissing(null);
+    setPhase((p) => { if (p === 'running' || p === 'review') { setAskQueue(true); return p; } return 'ask'; }); setMerge(request.length > 1); setMissing(null); setOutName('');
     Promise.all(request.map((d) => desktop!.scriptGet(d, { thumbs: false }).catch(() => null)))
       .then((all) => setMissing(all.reduce((n, sc) => n + (sc ? sc.items.filter((i) => !i.text).length : 1), 0)));
   }, [request]);
@@ -95,12 +110,39 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
     } catch (e: any) { toast.error(e?.message || String(e)); } finally { setWorking(false); }
   };
 
+  const enqueue = () => {
+    setQ([...queueRef.current, { chapters: request!, merge, outName: outName.trim() || undefined, needClaude }]);
+    toast.success(`Ditambahkan ke antrian (${queueRef.current.length})`);
+    setAskQueue(false); onClose();
+  };
+  const queueDialog = askQueue && request ? (
+    <div className="fixed inset-0 z-[70] bg-black/60 flex items-center justify-center p-6" onClick={() => { setAskQueue(false); onClose(); }}>
+      <div className="w-full max-w-lg rounded-2xl border border-border bg-background p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-2 text-lg font-black"><Film className="w-5 h-5 text-blue-400" />Tambah ke antrian</div>
+        <div className="text-sm text-foreground/70 max-h-40 overflow-auto rounded-lg bg-foreground/5 p-3 space-y-0.5">{names.map((n, i) => <div key={i}>{i + 1}. {n}</div>)}</div>
+        {request.length > 1 && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={merge} onChange={(e) => setMerge(e.target.checked)} />Gabungkan jadi satu video</label>}
+        <input value={outName} onChange={(e) => setOutName(e.target.value)} placeholder="Nama file video (boleh kosong)" className="w-full h-10 px-3 rounded-lg bg-foreground/5 border border-border outline-none focus:border-blue-500" />
+        <div className="text-xs text-foreground/55">Masih ada video yang sedang dibuat. Yang ini mulai otomatis sesudahnya, tanpa cek naskah{missing ? (claude ? `; ${missing} panel tanpa naskah ditulis Claude` : `; ${missing} panel tanpa naskah tampil tanpa suara`) : ''}.</div>
+        <div className="flex justify-end gap-2"><Button variant="ghost" onClick={() => { setAskQueue(false); onClose(); }}>Batal</Button><Button className="bg-blue-600 hover:bg-blue-700 text-white" disabled={missing === null} onClick={enqueue}>Tambah ke antrian</Button></div>
+      </div>
+    </div>
+  ) : null;
+  const queueList = queue.length ? (
+    <div className="px-4 py-2 border-t border-border/60 text-xs space-y-1">
+      <div className="font-bold text-foreground/70">Antrian ({queue.length})</div>
+      {queue.map((q, i) => (
+        <div key={i} className="flex items-center gap-2"><span className="truncate flex-1">{i + 1}. {q.outName || q.chapters.map((d) => d.split(/[\\/]/).slice(-2).join(' ')).join(', ')}</span>
+          <button className="text-red-400 hover:underline" onClick={() => setQ(queueRef.current.filter((_, j) => j !== i))}>hapus</button></div>
+      ))}
+    </div>
+  ) : null;
+
   if (phase === 'review') {
     const sc = scripts[tab];
     const valFor = (dir: string, name: string, orig: string) => edits[dir]?.[name] ?? orig;
     const val = (name: string, orig: string) => valFor(sc.dir, name, orig);
     const empty = scripts.reduce((n, s) => n + s.items.filter((i) => !valFor(s.dir, i.name, i.text).trim()).length, 0);
-    return (
+    return (<>{queueDialog}
       <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
         <div className="w-full max-w-6xl h-full max-h-[94vh] flex flex-col rounded-2xl border border-border bg-background">
           <div className="flex items-center gap-3 px-6 py-4 border-b border-border/60">
@@ -135,7 +177,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
           </div>
         </div>
       </div>
-    );
+    </>);
   }
 
   if (phase === 'ask' && request) {
@@ -171,7 +213,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
   }
 
   // running / done: a panel at the bottom right, can be collapsed
-  return (
+  return (<>{queueDialog}
     <div className="fixed bottom-4 right-4 z-40 w-[460px] max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-background shadow-2xl">
       <div className="flex items-center gap-2 px-4 py-3 border-b border-border/60">
         {phase === 'running' ? <Loader2 className="w-4 h-4 animate-spin text-blue-400" /> : result?.ok ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <AlertTriangle className="w-4 h-4 text-amber-400" />}
@@ -191,9 +233,10 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
           {result && <div className={`whitespace-pre-wrap font-sans text-sm pt-2 ${result.ok ? 'text-emerald-300' : 'text-amber-300'}`}>{result.text}</div>}
         </div>
       )}
+      {queueList}
       {phase === 'done' && (
         <div className="px-4 pb-3">{videoDir && <Button size="sm" variant="outline" onClick={() => desktop!.openDir(videoDir)}>Buka folder Video</Button>}</div>
       )}
     </div>
-  );
+  </>);
 }

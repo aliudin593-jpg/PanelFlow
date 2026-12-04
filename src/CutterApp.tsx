@@ -39,6 +39,8 @@ export default function CutterApp() {
   const [pages, setPages] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [page, setPage] = useState<'lib' | 'videos'>('lib');
+  const [showSide, setShowSide] = useState(() => localStorage.getItem('pf-side') === '1');
+  const toggleSide = () => setShowSide((v) => { localStorage.setItem('pf-side', v ? '0' : '1'); return !v; });
   // chapter progress badges change when a video job ends
   useEffect(() => desktop?.onAgentEvent((ev) => { if (ev.type === 'end') setLibKey((k) => k + 1); }), []);
   const [cutting, setCutting] = useState(false);
@@ -235,7 +237,11 @@ export default function CutterApp() {
         const prof = await trainCutStyle();
         toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
       }
-      toast.success(`${res.written} panel tersimpan di ${res.panelsDir}`);
+      const savedTitle = saveTitleDir;
+      toast.success(`${res.written} panel tersimpan`, {
+        description: res.panelsDir, duration: 12000,
+        action: savedTitle ? { label: '+ Chapter berikutnya', onClick: () => addChapter(savedTitle) } : undefined,
+      });
       setLastSaved(res.panelsDir);
       if (openAfterSave) desktop!.openDir(res.panelsDir);
       setPending(null);
@@ -298,10 +304,11 @@ export default function CutterApp() {
         <div className="ml-auto flex items-center gap-2 text-xs text-foreground/50">
           <span title="Folder utama">{info?.root}</span>
           <Button size="sm" variant="ghost" onClick={async () => { if (await desktop!.chooseRoot()) refresh(); }}>Ganti</Button>
+          <Button size="sm" variant={showSide ? 'secondary' : 'ghost'} onClick={toggleSide} title="Pintasan, belajar gaya potong, bantuan"><Brain className="w-4 h-4 mr-1" />Bantuan</Button>
         </div>
       </header>
 
-      <main className="w-full px-6 py-5 grid lg:grid-cols-[1fr_280px] gap-6">
+      <main className={`w-full px-6 py-5 grid gap-6 ${showSide ? 'lg:grid-cols-[1fr_280px]' : ''}`}>
         <section className="space-y-5">
           <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
           {page === 'videos' && <VideosView />}
@@ -414,7 +421,7 @@ export default function CutterApp() {
           {busy && <div className="text-sm text-blue-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />{busy}</div>}
         </section>
 
-        <aside className="space-y-3 text-[13px]">
+        {showSide && <aside className="space-y-3 text-[13px]">
           <div className="rounded-2xl border border-border/50 p-5 space-y-3 text-sm">
             <div className="font-bold flex items-center gap-2"><Brain className="w-4 h-4 text-emerald-400" />Belajar gaya potong</div>
             <div className="text-xs text-foreground/60 leading-relaxed">
@@ -441,7 +448,7 @@ export default function CutterApp() {
             <div className="font-bold text-foreground">Setelah dipotong</div>
             <div>Pilih chapter di Library lalu klik <b>Buat video</b>: Claude di laptop ini menulis naskah, membuat suara dan video. Bisa juga lewat chat. Contoh: "buat naskah {meta.kategori && meta.judul ? `${meta.kategori}/${meta.judul}/${meta.chapter}` : 'Manhwa/Judul/Chapter 1'}" lalu "buat video".</div>
           </div>
-        </aside>
+        </aside>}
       </main>
     </div>
   );
