@@ -316,7 +316,13 @@ function registerIpc() {
     if (process.platform === 'win32') { try { require('node:child_process').execFileSync('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); return; } catch { /* fall through */ } }
     try { proc.kill(); } catch { /* gone */ }
   };
-  ipcMain.handle('agent:stop', () => { if (agent) { agent.stop?.(); killTree(agent.proc); } return true; });
+  // a stopped render cannot clean up its own work folder: remove leftovers when nothing is running
+  const cleanRenderTemp = () => {
+    if (agent) return;
+    const tmp = require('node:os').tmpdir();
+    try { for (const n of fs.readdirSync(tmp)) if (/^panelflow-/.test(n)) fs.rmSync(path.join(tmp, n), { recursive: true, force: true }); } catch { /* ignore */ }
+  };
+  ipcMain.handle('agent:stop', () => { if (agent) { agent.stop?.(); killTree(agent.proc); setTimeout(cleanRenderTemp, 3000); } return true; });
   ipcMain.handle('agent:run', (e, { chapters, merge, outName, scriptOnly }) => {
     if (agent) throw new Error('Masih ada pekerjaan yang berjalan.');
     const claude = findClaude();
@@ -415,6 +421,7 @@ function registerIpc() {
     if (!rels.length) throw new Error('Pilih chapter dulu.');
     const pf = path.join(root(), 'tools', 'pf.cjs');
     if (!fs.existsSync(pf)) throw new Error('tools\\pf.cjs tidak ditemukan.');
+    cleanRenderTemp();
     const jobs = merge || rels.length === 1 ? [[...rels, ...(outName ? ['--out', outName] : [])]] : rels.map((r) => [r]);
     const id = Date.now();
     const send = (ev) => { try { e.sender.send('agent:event', { id, ...ev }); } catch { /* window closed */ } };
