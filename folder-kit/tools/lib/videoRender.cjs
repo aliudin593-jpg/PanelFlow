@@ -4,7 +4,7 @@
 const { spawn } = require('node:child_process');
 
 // soft transitions only (hard slides / wipes looked stiff)
-const TRANSITIONS = ['fade', 'smoothleft', 'dissolve', 'smoothup', 'fadeblack', 'smoothright', 'fade', 'smoothdown'];
+const TRANSITIONS = ['fade', 'smoothleft', 'smoothup', 'fadeblack', 'smoothright', 'fade', 'smoothdown'];
 
 /** Slow camera moves on each still (Ken Burns), varied from panel to panel. */
 const MOTIONS = ['zoomin', 'panright', 'zoomout', 'panup', 'zoomin', 'panleft', 'zoomout', 'pandown'];

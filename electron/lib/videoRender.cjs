@@ -3,7 +3,7 @@
 // Electron imports, so it can be tested from the command line.
 const { spawn } = require('node:child_process');
 
-const TRANSITIONS = ['fade', 'slideleft', 'zoomin', 'smoothleft', 'fadeblack', 'slideright', 'circleopen', 'smoothup', 'dissolve', 'slideup'];
+const TRANSITIONS = ['fade', 'slideleft', 'zoomin', 'smoothleft', 'fadeblack', 'slideright', 'circleopen', 'smoothup', 'slideup'];
 
 /** Slow camera moves on each still (Ken Burns), varied from panel to panel. */
 const MOTIONS = ['zoomin', 'panright', 'zoomout', 'panup', 'zoomin', 'panleft', 'zoomout', 'pandown'];
