@@ -44,6 +44,9 @@ interface Props {
   onListing?: (l: ExplorerListing) => void;
   /** make a video of these chapter folders (Claude does the work) */
   onMakeVideo?: (chapterDirs: string[]) => void;
+  /** start a new chapter in this title folder (opens it and asks for the pages) */
+  onAddChapter?: (titleDir: string) => void;
+  nextChapter?: string;
 }
 
 function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }) {
@@ -66,7 +69,7 @@ function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }
   );
 }
 
-export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onSelectChapter, onListing, onMakeVideo }: Props) {
+export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onSelectChapter, onListing, onMakeVideo, onAddChapter, nextChapter }: Props) {
   const [list, setList] = useState<ExplorerListing | null>(null);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
@@ -171,6 +174,10 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
     try { const n = await desktop!.explorerTrashMany(picked); if (n) { toast.success(`${n} folder dipindahkan ke Recycle Bin`); setPicked([]); if (selectedChapter && picked.includes(selectedChapter)) onSelectChapter(null); await load(list?.dir || null); } } catch (e: any) { toast.error(e?.message || String(e)); }
   };
 
+  const addPill = (f: ExplorerFolder) => level === 'judul' && !f.rel && onAddChapter ? (
+    <button onClick={(e) => { e.stopPropagation(); onAddChapter(f.path); }} title="Masuk ke judul ini dan tambah chapter baru"
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-bold normal-case tracking-normal hover:bg-blue-700"><Plus className="w-3 h-3" />Chapter</button>
+  ) : null;
   const tools = (f: ExplorerFolder, inline = false) => (
     <div className={`${inline ? 'absolute inset-y-0 right-0 items-center' : 'absolute top-2 right-2'} z-10 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity`} onClick={(e) => e.stopPropagation()}>
       <button title="Ganti nama" className="w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-blue-600" onClick={() => { setRenaming(f.path); setName(f.name); }}><Pencil className="w-3.5 h-3.5" /></button>
@@ -240,17 +247,22 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
             const sel = selectedChapter === f.path || picked.includes(f.path);
             const asChapter = level === 'chapter' || f.isChapter;
             return (
-              <div key={f.path} onClick={(e) => click(e, f, idx)} className={`group grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
+              <div key={f.path} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { if (level !== 'chapter' || f.rel) { setPicked([]); open(f); } }} className={`group grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
                 <div className="relative w-12 h-12 rounded-md overflow-hidden"><Thumb dir={f.path} box="w-12 h-12" />{box(f, idx, 'absolute top-0.5 left-0.5')}</div>
                 <div className="min-w-0">
                   {renaming === f.path ? nameBox(f) : <div className="text-sm font-semibold truncate">{f.name}</div>}
                   {f.rel && <div className="text-[11px] text-foreground/40 truncate">{f.rel}</div>}
                 </div>
-                <div className="text-xs text-foreground/50 space-y-1">{asChapter ? <><div>{f.panels} panel · {f.pages} asli</div><Steps f={f} /></> : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}</div>
+                <div className="text-xs text-foreground/50 space-y-1">{asChapter ? <><div>{f.panels} panel · {f.pages} asli</div><Steps f={f} /></> : <div className="flex items-center gap-2">{`${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}{addPill(f)}</div>}</div>
                 <div className="relative h-8">{tools(f, true)}</div>
               </div>
             );
           })}
+          {level === 'chapter' && !results && onAddChapter && list && (
+            <button onClick={() => onAddChapter(list.dir)} className="w-full flex items-center gap-3 px-3 py-3 text-left text-blue-400 font-bold hover:bg-blue-500/5">
+              <span className="w-12 h-12 rounded-md border-2 border-dashed border-blue-500/50 flex items-center justify-center"><Plus className="w-5 h-5" /></span>Chapter baru<span className="text-xs font-normal text-foreground/50">{nextChapter}</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className={`grid ${GRID[view]}`}>
@@ -258,7 +270,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
             const sel = selectedChapter === f.path || picked.includes(f.path);
             const asChapter = level === 'chapter' || f.isChapter;
             return (
-              <div key={f.path} onClick={(e) => click(e, f, idx)} className={`group relative rounded-2xl overflow-hidden border-2 cursor-pointer select-none transition-all ${sel ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-border hover:border-blue-500/40'}`}>
+              <div key={f.path} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { if (level !== 'chapter' || f.rel) { setPicked([]); open(f); } }} className={`group relative rounded-2xl overflow-hidden border-2 cursor-pointer select-none transition-all ${sel ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-border hover:border-blue-500/40'}`}>
                 {box(f, idx, 'absolute top-2 left-2')}
                 {tools(f)}
                 <Thumb dir={f.path} tall={!asChapter} />
@@ -268,15 +280,21 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
                     {f.rel ? f.rel.split(/[\\/]/).slice(0, -1).join(' › ') || 'Kategori' : asChapter ? `${f.panels} panel · ${f.pages} asli` : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}
                   </div>
                   {view !== 'small' && <Steps f={f} />}
+                  {addPill(f) && <div className="pt-1">{addPill(f)}</div>}
                 </div>
               </div>
             );
           })}
+          {level === 'chapter' && !results && onAddChapter && list && (
+            <button onClick={() => onAddChapter(list.dir)} className="rounded-2xl border-2 border-dashed border-blue-500/50 hover:border-blue-500 hover:bg-blue-500/5 flex flex-col items-center justify-center gap-1 p-4 min-h-[120px] text-blue-400 font-bold">
+              <Plus className="w-7 h-7" />Chapter baru<span className="text-xs font-normal text-foreground/50">{nextChapter}</span>
+            </button>
+          )}
         </div>
       )}
-      {!rows.length && !results && level !== 'kategori' && (
+      {!rows.length && !results && level === 'judul' && (
         <div className="rounded-2xl border border-dashed border-border p-6 text-center text-sm text-foreground/50">
-          {level === 'judul' ? <>Belum ada judul. Klik <b>+ Judul</b> untuk menambah.</> : <>Belum ada chapter. Masukkan halaman di bawah: folder chapter dibuat otomatis.</>}
+          Belum ada judul. Klik <b>+ Judul</b> untuk menambah.
         </div>
       )}
       {level === 'kategori' && !results && !rows.length && (

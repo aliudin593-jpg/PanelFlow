@@ -1,7 +1,7 @@
 // PanelFlow Potong: the only thing the desktop app does is cut comic pages into
 // panels and save them to the folder Dicky wants. Narration, audio and video
 // are made from the chat with the scripts in <PanelFlow>/tools.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast, Toaster } from 'sonner';
 import { Scissors, FolderOpen, Upload, Brain, Save, Loader2, FolderInput, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -169,6 +169,16 @@ export default function CutterApp() {
     toast.success(`${urls.length} halaman asli dimuat`);
   };
 
+  const fileRef = useRef<HTMLInputElement>(null);
+  const dropRef = useRef<HTMLLabelElement>(null);
+  // "+ Chapter": open the title, next chapter name is filled in, then ask for the pages
+  const addChapter = (dir: string) => {
+    setSelectedChapter(null);
+    setPage('lib');
+    if (dir !== libDir) setLibDir(dir);
+    fileRef.current?.click();
+    setTimeout(() => dropRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 200);
+  };
   const startCutting = () => {
     if (!pages.length) { toast.error('Tambahkan halaman dulu.'); return; }
     setCutting(true);
@@ -296,7 +306,7 @@ export default function CutterApp() {
           <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
           {page === 'videos' && <VideosView />}
           <div className={page === 'videos' ? 'hidden' : 'space-y-5'}>
-          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} />}
+          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
 
           {titleDir ? (
             <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">
@@ -312,12 +322,12 @@ export default function CutterApp() {
             <div className="rounded-2xl border border-dashed border-border px-4 py-3 text-sm text-foreground/50">Masukkan halaman lalu klik <b>Mulai Potong</b>. Judul dan chapter tujuan dipilih saat menyimpan (atau buka dulu judulnya di Library di atas).</div>
           )}
 
-          <label
+          <label ref={dropRef}
             className="block rounded-2xl border-2 border-dashed border-border hover:border-blue-500/60 p-5 text-center cursor-pointer transition-colors"
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}
           >
-            <input type="file" multiple accept="image/*,application/pdf" className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
+            <input ref={fileRef} type="file" multiple accept="image/*,application/pdf" className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
             <Upload className="w-6 h-6 mx-auto mb-2 text-foreground/40" />
             <div className="font-bold">Tarik halaman komik ke sini, atau klik untuk memilih</div>
             <div className="text-xs text-foreground/50 mt-1">Gambar (PNG/JPG/WEBP) atau PDF. Urutan mengikuti nama file. Bisa juga tempel gambar dengan Ctrl+V.</div>
