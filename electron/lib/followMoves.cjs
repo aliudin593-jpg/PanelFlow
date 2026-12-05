@@ -90,7 +90,8 @@ function organizeVideos(root) {
   const moved = [];
   for (const f of loose) {
     const stem = lc(f.replace(/\.[^.]+$/, ''));
-    let dest = chapters.get(stem) || null;
+    // "... Chapter 1 (suara lama).mp4" / "... (2).mp4" belong to the same chapter
+    let dest = chapters.get(stem) || chapters.get(stem.replace(/\s*\([^)]*\)\s*$/, '')) || null;
     if (!dest) {
       // merged: "<Judul> <ChA>-<ChB>"
       const t = titleList.filter(({ j }) => stem.startsWith(lc(safe(j)) + ' ') && stem.includes('-'));
