@@ -63,7 +63,7 @@ export interface StyleProfile {
   /** boxes Dicky deletes from Gaya Saya guesses (logo, lone speech balloon, credit banner, empty strip ...) */
   reject?: RejectModel;
   /** leave-one-page-out: of the boxes he deleted, how many the filter now removes by itself */
-  rejectStats?: { deletions: number; learned: number; keptWronglyDropped: number };
+  rejectStats?: { deletions: number; learned: number; keptWronglyDropped: number; balloonRule?: boolean };
   /** one entry per training run, oldest first: shows the cutter improving over time */
   history?: { trainedAt: string; pages: number; score: number; baseline: number; suggestionAccuracy: number | null }[];
 }
@@ -396,8 +396,14 @@ async function preparePage(rec: CutRecord): Promise<PreparedPage | null> {
 // ---------------------------------------------------------------------------
 // "Dicky deletes this": learned from the Gaya Saya boxes he removed before saving
 // ---------------------------------------------------------------------------
-export interface RejectExample { f: number[]; h: string; del: 0 | 1 }
-export interface RejectModel { examples: RejectExample[]; scale: number[]; deletions: number }
+export interface RejectExample { f: number[]; h: string; del: 0 | 1; p?: number }
+export interface RejectParams { k: number; vote: number; minDel: number }
+/** "balloon on its own": bright centre with little ink, plain (white or dark) surroundings, no artwork */
+export interface BalloonRule { centerWhite: number; ringPlain: number; maxCenterDark: number }
+export interface RejectModel {
+  v: 2; examples: RejectExample[]; scale: number[]; deletions: number;
+  params: RejectParams; balloon: BalloonRule | null;
+}
 
 /** What a box looks like: size, shape, brightness, colour, ink, plain background, edges. */
 function boxFeatures(r: Raster, b: Box): number[] | null {
@@ -406,6 +412,8 @@ function boxFeatures(r: Raster, b: Box): number[] | null {
   if (x1 - x0 < 3 || y1 - y0 < 3) return null;
   const step = Math.max(1, Math.floor(Math.sqrt(((x1 - x0) * (y1 - y0)) / 6000)));
   let n = 0, sl = 0, sl2 = 0, ss = 0, ink = 0, white = 0, black = 0, edge = 0;
+  let nC = 0, wC = 0, dC = 0, nR = 0, pR = 0;
+  const bw = x1 - x0, bh = y1 - y0;
   for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) {
     const p = y * r.W + x, l = r.lum[p];
     n++; sl += l; sl2 += l * l; ss += r.sat[p];
@@ -413,10 +421,14 @@ function boxFeatures(r: Raster, b: Box): number[] | null {
     if (l > 225) white++;
     if (l < 25) black++;
     if (x + 1 < x1 && Math.abs(l - r.lum[p + 1]) > 45) edge++;
+    const cx = (x - x0) / bw, cy = (y - y0) / bh;
+    if (cx > 0.25 && cx < 0.75 && cy > 0.25 && cy < 0.75) { nC++; if (l > 225) wC++; if (l < 90) dC++; }
+    else if (cx < 0.12 || cx > 0.88 || cy < 0.12 || cy > 0.88) { nR++; if (l > 225 || l < 60) pR++; }
   }
   const mean = sl / n, std = Math.sqrt(Math.max(0, sl2 / n - mean * mean));
   const hw = (y1 - y0) / r.W; // height in page widths
-  return [b.w, Math.min(hw, 3), Math.log((x1 - x0) / (y1 - y0)), mean / 255, std / 128, ss / n / 255, ink / n, white / n, black / n, edge / n];
+  return [b.w, Math.min(hw, 3), Math.log((x1 - x0) / (y1 - y0)), mean / 255, std / 128, ss / n / 255, ink / n, white / n, black / n, edge / n,
+    nC ? wC / nC : 0, nC ? dC / nC : 0, nR ? pR / nR : 0];
 }
 
 /** 64-bit difference hash of the box: the same logo / credit banner gives (almost) the same hash in every chapter. */
@@ -478,27 +490,73 @@ function buildRejectModel(examples: RejectExample[]): RejectModel | undefined {
     const v = ex.map((e) => e.f[d]); const m = v.reduce((a, b) => a + b, 0) / v.length;
     return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length) || 1;
   });
-  return { examples: ex, scale, deletions: dels.length };
+  return { v: 2, examples: ex, scale, deletions: dels.length, params: { k: 7, vote: 0.6, minDel: 3 }, balloon: null };
 }
 
-/** Would Dicky delete this guessed box? Same picture as a box he deleted, or most look-alike boxes were deleted. */
-function rejects(model: RejectModel, f: number[], h: string): boolean {
+const isBalloon = (f: number[], b: BalloonRule | null) => !!b && f[10] >= b.centerWhite && f[11] <= b.maxCenterDark && f[12] >= b.ringPlain;
+
+interface RejectEvidence { hash: boolean; near: { del: boolean; d: number }[] }
+
+/** What the learned examples say about one box (examples of page `exclude` are ignored: used to test fairly). */
+function evidenceFor(model: RejectModel, f: number[], h: string, exclude?: number): RejectEvidence {
   let bestDel = 99, bestKeep = 99;
-  for (const e of model.examples) { const d = hamming(h, e.h); if (e.del) bestDel = Math.min(bestDel, d); else bestKeep = Math.min(bestKeep, d); }
+  const dist: { del: boolean; d: number }[] = [];
+  for (const e of model.examples) {
+    if (exclude !== undefined && e.p === exclude) continue;
+    const d = hamming(h, e.h); if (e.del) bestDel = Math.min(bestDel, d); else bestKeep = Math.min(bestKeep, d);
+    if (e.f.length !== f.length) continue;
+    let s2 = 0; for (let i = 0; i < f.length; i++) s2 += ((e.f[i] - f[i]) / model.scale[i]) ** 2;
+    dist.push({ del: !!e.del, d: Math.sqrt(s2) });
+  }
   const texture = h.split('').reduce((n, c) => n + (parseInt(c, 16).toString(2).match(/1/g)?.length || 0), 0);
-  if (texture >= 8 && texture <= 56 && bestDel <= 8 && bestDel < bestKeep) return true; // plain areas all hash alike
-  if (model.deletions < 3) return false;
-  const near = model.examples
-    .map((e) => ({ e, d: Math.sqrt(e.f.reduce((s, v, i) => s + ((v - f[i]) / model.scale[i]) ** 2, 0)) }))
-    .sort((a, b) => a.d - b.d).slice(0, 7);
+  dist.sort((a, b) => a.d - b.d);
+  return { hash: texture >= 8 && texture <= 56 && bestDel <= 8 && bestDel < bestKeep, near: dist.slice(0, 9) };
+}
+
+function decide(ev: RejectEvidence, p: RejectParams, deletions: number): boolean {
+  if (ev.hash) return true; // same picture as a box he deleted (logo, credit banner)
+  if (deletions < 3) return false;
+  const near = ev.near.slice(0, p.k);
   let wd = 0, wt = 0;
-  for (const { e, d } of near) { const w = 1 / (d + 0.05); wt += w; if (e.del) wd += w; }
-  return wt > 0 && wd / wt > 0.6 && near.filter((x) => x.e.del).length >= 3;
+  for (const x of near) { const w = 1 / (x.d + 0.05); wt += w; if (x.del) wd += w; }
+  return wt > 0 && wd / wt > p.vote && near.filter((x) => x.del).length >= p.minDel;
+}
+
+/** Would Dicky delete this guessed box? */
+function rejects(model: RejectModel, f: number[], h: string): boolean {
+  if (isBalloon(f, model.balloon)) return true;
+  return decide(evidenceFor(model, f, h), model.params, model.deletions);
 }
 
 function filterRejected(model: RejectModel | undefined, r: Raster, boxes: Box[]): Box[] {
-  if (!model) return boxes;
+  if (!model || model.v !== 2) return boxes;
   return boxes.filter((b) => { const f = boxFeatures(r, b); return !f || !rejects(model, f, boxHash(r, b)); });
+}
+
+/**
+ * Tune the filter on Dicky's own boxes. Every deleted box is tested against a model built WITHOUT its page,
+ * every kept box must survive. Chooses the balloon rule and the neighbour vote that catch the most deletions
+ * while wrongly dropping at most ~2% of what he kept.
+ */
+function tuneReject(model: RejectModel) {
+  const dels = model.examples.filter((e) => e.del), keeps = model.examples.filter((e) => !e.del);
+  const evD = dels.map((e) => evidenceFor(model, e.f, e.h, e.p));
+  const evK = keeps.map((e) => evidenceFor(model, e.f, e.h, e.p));
+  const maxWrong = Math.max(1, Math.floor(keeps.length * 0.02));
+  let best: { balloon: BalloonRule | null; params: RejectParams; hit: number; wrong: number; score: number } | null = null;
+  const balloons: (BalloonRule | null)[] = [null];
+  for (const a of [0.45, 0.55, 0.65]) for (const b of [0.3, 0.45, 0.6]) for (const c of [0.3, 0.45]) balloons.push({ centerWhite: a, ringPlain: b, maxCenterDark: c });
+  for (const balloon of balloons) for (const k of [5, 7, 9]) for (const vote of [0.4, 0.5, 0.6]) for (const minDel of [2, 3]) {
+    const params = { k, vote, minDel };
+    let hit = 0, wrong = 0;
+    dels.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evD[i], params, model.deletions)) hit++; });
+    keeps.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evK[i], params, model.deletions)) wrong++; });
+    if (wrong > maxWrong) continue;
+    const score = hit - 4 * wrong;
+    if (!best || score > best.score) best = { balloon, params, hit, wrong, score };
+  }
+  if (best) { model.balloon = best.balloon; model.params = best.params; }
+  return { deletions: dels.length, learned: best?.hit ?? 0, keptWronglyDropped: best?.wrong ?? 0, balloonRule: !!best?.balloon };
 }
 
 function trainGroup(pages: PreparedPage[]) {
@@ -581,18 +639,9 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
     if (ex.length) prepared.push({ rec: older[i], integrals: new Map(), examples: ex });
     await new Promise((r) => setTimeout(r, 0));
   }
+  prepared.forEach((pg, i) => pg.examples.forEach((e) => { e.p = i; }));
   profile.reject = buildRejectModel(prepared.flatMap((p) => p.examples));
-  if (profile.reject) {
-    let hit = 0, tot = 0, wrong = 0;
-    for (const pg of prepared) {
-      const dels = pg.examples.filter((e) => e.del);
-      if (!dels.length) continue;
-      const others = buildRejectModel(prepared.filter((q) => q !== pg).flatMap((q) => q.examples));
-      for (const e of dels) { tot++; if (others && rejects(others, e.f, e.h)) hit++; }
-    }
-    for (const pg of prepared.slice(-30)) for (const e of pg.examples) if (!e.del && rejects(profile.reject, e.f, e.h)) wrong++;
-    profile.rejectStats = { deletions: tot, learned: hit, keptWronglyDropped: wrong };
-  }
+  if (profile.reject) profile.rejectStats = tuneReject(profile.reject);
   const previous = await getStyleProfile();
   const summary = await datasetSummary();
   profile.history = [...(previous?.history || []), {

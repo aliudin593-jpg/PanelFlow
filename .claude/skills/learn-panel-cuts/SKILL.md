@@ -54,6 +54,12 @@ he kept. `editStats` says what he did: `adjusted` (edges moved), `added`
   `profile.rejectStats` = leave-one-page-out check: of his deletions, how many the filter removes by
   itself, and how many kept boxes it would wrongly drop (must stay ~0; if not, raise the 0.6 vote or the
   minimum of 3 deleted neighbours in `rejects`).
+- The filter tunes itself (`tuneReject`): on every training it tests each deleted box against a model built
+  without that page, and picks the neighbour vote and an optional "lone balloon" rule (bright centre, little
+  ink, plain surroundings: `BalloonRule`) that catch the most deletions while wrongly dropping at most ~2% of
+  the boxes he kept. A lone speech balloon is something he never keeps; if `rejectStats.balloonRule` is false
+  while balloons still slip through, look at his kept boxes that resemble balloons (they block the rule) instead
+  of forcing it on. Old profiles (`reject.v` != 2) are retrained once at app start.
 - Patterns Dicky always deletes (Dec 2026, Barbarian Chapter 4): the title logo on the first page,
   a box around only a speech balloon (he never keeps a balloon alone), narrow side strips on a mostly
   blank page, scanlator credit banners at the end. Never "fix" these by hand-coded rules; make sure
