@@ -5,7 +5,8 @@
 //   voices                                 list VoiceStudio voices
 //   audio  <Kategori/Judul/Chapter>        make narration WAVs with VoiceStudio (cached)
 //   video  <Kategori/Judul/Chapter> [...]  make one MP4 (several chapters = merged)
-//   video  <Kategori/Judul> --from 1 --to 10   merge chapters by position
+//   video  <Kategori/Judul> --from 1 --to 10   merge chapters by position (renders again, slow)
+//   gabung <Kategori/Judul> --from 1 --to 3    join FINISHED chapter videos, no re-render (seconds)
 //   options: --out "name"  --no-subs  --no-cards  --no-motion  --portrait
 //
 // Folder layout (next to this tools folder):
@@ -228,6 +229,49 @@ async function makeVideo(args, cfg) {
   }
 }
 
+// ---------------------------------------------------------------- gabung video yang sudah jadi
+/**
+ * Join finished chapter videos into one file WITHOUT rendering again: ffmpeg concat with stream copy
+ * (seconds, 0 tokens). The single-chapter videos stay where they are. Falls back to re-encoding only
+ * when the streams differ.
+ *   gabung "Kategori/Judul" --from 1 --to 3      or      gabung "K/J/Chapter 1" "K/J/Chapter 2" ...
+ */
+function joinVideos(args, cfg) {
+  const { spawnSync } = require('node:child_process');
+  const rels = resolveChapters(args);
+  if (rels.length < 2) throw new Error('Sebutkan minimal 2 chapter, mis. gabung "Manhwa/Judul" --from 1 --to 3');
+  const safe = (x) => x.replace(/[<>:"/\\|?*]+/g, '_');
+  const files = [], missing = [];
+  for (const rel of rels) {
+    const parts = relParts(rel);
+    const dir = path.join(ROOT, DIRS.video, ...parts.map(safe));
+    const exact = path.join(dir, safe(parts.slice(1).join(' ')) + '.mp4');
+    const found = fs.existsSync(exact) ? exact : (list(dir, /\.mp4$/i)[0] ? path.join(dir, list(dir, /\.mp4$/i)[0]) : null);
+    if (found) files.push(found); else missing.push(rel);
+  }
+  if (missing.length) throw new Error('Video belum ada untuk: ' + missing.join(', ') + '. Buat videonya dulu (video "<chapter>").');
+  const first = relParts(rels[0]), last = relParts(rels[rels.length - 1]);
+  const name = safe(args.out || `${first[1]} ${first[first.length - 1]}-${last[last.length - 1]}`);
+  const outDir = path.join(ROOT, DIRS.video, safe(first[0]), safe(first[1]), safe(`${first[first.length - 1]}-${last[last.length - 1]}`));
+  fs.mkdirSync(outDir, { recursive: true });
+  const outPath = path.join(outDir, name + '.mp4');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'panelflow-gabung-'));
+  try {
+    const listFile = path.join(work, 'list.txt');
+    fs.writeFileSync(listFile, files.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'));
+    const ff = ffmpegPath(cfg);
+    const run = (extra) => spawnSync(ff, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', listFile, ...extra, '-movflags', '+faststart', outPath], { windowsHide: true });
+    let r = run(['-c', 'copy']);
+    if (r.status !== 0) {
+      console.log('Parameter video berbeda, menyambung dengan encode ulang (lebih lama) ...');
+      r = run(['-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-c:a', 'aac', '-b:a', '192k']);
+    }
+    if (r.status !== 0) throw new Error('Gagal menggabung video: ' + String(r.stderr).slice(0, 400));
+    console.log(`SELESAI: ${outPath} (dari ${files.length} video, tanpa render ulang)`);
+    return outPath;
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+}
+
 // ---------------------------------------------------------------- lembar panel (hemat token)
 /**
  * Contact sheets for writing the narration: every panel of a chapter, numbered, 8 per sheet
@@ -279,6 +323,7 @@ async function main() {
     case 'audio': for (const r of args._) await makeAudio(r, cfg); return;
     case 'lembar': for (const r of args._) await makeSheets(r, cfg); return;
     case 'video': await makeVideo(args, cfg); return;
+    case 'gabung': joinVideos(args, cfg); return;
     default:
       console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 12).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
   }
@@ -288,4 +333,4 @@ if (require.main === module) {
   main().catch((e) => { console.error('GAGAL:', e.message); process.exit(1); });
 }
 
-module.exports = { makeSheets, chapterItems, makeAudio, makeVideo, status, wavDuration, ROOT };
+module.exports = { joinVideos, makeSheets, chapterItems, makeAudio, makeVideo, status, wavDuration, ROOT };

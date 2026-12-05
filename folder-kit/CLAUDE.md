@@ -63,6 +63,9 @@ kartu judul, minPanelSeconds 2.5, tanpa musik). Cadangannya `tools\config.standa
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
 (tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran), tanpa beep, atau
 laporan gagal kalau perintahnya error.
+**Menggabung video:** kalau chapter-chapternya SUDAH punya video, pakai `gabung` (menyambung file jadi, tanpa render ulang,
+tanpa menambah apa pun ke video; beberapa detik). Jangan render ulang hanya untuk menggabung. Video per chapter tetap utuh;
+hasil gabungan ada di `Video\<Kategori>\<Judul>\<Chapter A-Chapter B>\`.
 **Satu video per chapter:** di folder `Video\...\<Chapter>\` hanya boleh ada satu video. Kalau render ulang,
 PINDAHKAN video lama (dan audio lama chapter itu) ke `_Arsip\` dengan struktur folder yang sama sebelum render;
 jangan simpan salinan "(lama)" di folder Video, dan jangan menghapus apa pun.
@@ -71,8 +74,8 @@ Jalankan dari folder ini (Remote Control):
 tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter
 tools\panelflow.cmd lembar "Manhwa/Judul/Chapter 1"          lembar panel bernomor untuk menulis naskah
 tools\panelflow.cmd video "Manhwa/Judul/Chapter 1"           1 chapter
-tools\panelflow.cmd video "Manhwa/Judul/Chapter 1" "Manhwa/Judul/Chapter 2"   gabung
-tools\panelflow.cmd video "Manhwa/Judul" --from 1 --to 10    gabung chapter ke-1 s/d ke-10
+tools\panelflow.cmd gabung "Manhwa/Judul" --from 1 --to 3   SAMBUNG video chapter yang SUDAH jadi: detik, tanpa render ulang
+tools\panelflow.cmd video "Manhwa/Judul" --from 1 --to 10    render ulang semua jadi satu (lambat; hanya bila chapternya belum punya video)
    opsi: --out "nama"  --no-subs  --no-cards  --no-motion  --portrait
 ```
 Skrip membuka VoiceStudio sendiri bila belum jalan, membuat audio yang belum ada (cache), lalu merender:
