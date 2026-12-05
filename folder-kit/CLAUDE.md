@@ -54,8 +54,10 @@ Nama | jenis (tokoh/tempat/benda/kelompok/jurus) | alias, alias | ciri fisik sin
 `D:\Project\Claude Video\Theory of Mungkin\Suara Voice\DickyAsli\ref.wav`; bahasa Indonesia, seed tetap).
 Id-nya di `voiceStudio.voice` di config.json, dan semua judul di `tools\suara-judul.json` memakai id yang sama. Jangan tanya Dicky soal suara dan jangan memakai suara lain,
 kecuali dia sendiri meminta suara lain di chat.
-**Render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai. Jangan membaca gambar/frame
-dan jangan memantau keluaran berulang-ulang; cukup laporkan hasil akhirnya (lokasi, durasi, ukuran).
+**Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
+memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
+(tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran) + beep, atau
+laporan gagal kalau perintahnya error.
 Jalankan dari folder ini (Remote Control):
 ```
 tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter
