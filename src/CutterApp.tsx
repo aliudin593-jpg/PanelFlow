@@ -14,6 +14,7 @@ import { LibraryView } from './components/LibraryView';
 import { VoicePicker } from './components/VoicePicker';
 import { VideoJob } from './components/VideoJob';
 import { VideosView } from './components/VideosView';
+import { SuwayomiImport } from './components/SuwayomiImport';
 import type { ExplorerListing } from './services/desktop';
 
 type Rects = { pageIndex: number; rects: { x: number; y: number; width: number; height: number }[] }[];
@@ -304,6 +305,7 @@ export default function CutterApp() {
         <div className="ml-auto flex items-center gap-2 text-xs text-foreground/50">
           <span title="Folder utama">{info?.root}</span>
           <Button size="sm" variant="ghost" onClick={async () => { if (await desktop!.chooseRoot()) refresh(); }}>Ganti</Button>
+          <SuwayomiImport onImported={() => setLibKey((k) => k + 1)} />
           <Button size="sm" variant={showSide ? 'secondary' : 'ghost'} onClick={toggleSide} title="Pintasan, belajar gaya potong, bantuan"><Brain className="w-4 h-4 mr-1" />Bantuan</Button>
         </div>
       </header>

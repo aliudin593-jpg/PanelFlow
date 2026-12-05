@@ -42,6 +42,20 @@ npm run desktop:build    # folder + installer PanelFlow-Setup-<versi>.exe
 Aplikasinya berupa folder biasa (tidak dipadatkan ke satu file). Jalankan
 `PanelFlow.exe` di dalamnya, atau buat shortcut ke file itu.
 
+## Impor otomatis dari Suwayomi
+
+Chapter yang diunduh di [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) langsung masuk ke Library:
+aplikasi menyalin `<unduhan Suwayomi>\mangas\<Sumber>\<Judul>\<Chapter>\001.webp ...` (atau `<Chapter>.cbz`)
+ke `Panels\<Kategori>\<Judul>\<Chapter>\Asli\page-01.webp ...`, lalu tinggal dipotong (**Muat halaman tersimpan**).
+
+- Dicek saat aplikasi dibuka dan tiap 30 detik. Tombol **Suwayomi** di kanan atas: aktif/mati, folder unduhan,
+  kategori untuk judul baru, **Impor sekarang**, dan "lewati yang sudah terunduh".
+- Folder unduhan dicari otomatis di sebelah folder PanelFlow (`..\Suwayomi\data\downloads`).
+- Judul yang sudah ada di Library tetap di kategorinya. Judul baru memakai ComicInfo dari Suwayomi bila menyebut
+  manga/manhwa/manhua, selain itu kategori pilihanmu.
+- File Suwayomi tidak diubah. Yang sudah diimpor dicatat di `.suwayomi-impor.json`, jadi chapter yang dihapus di
+  PanelFlow tidak muncul lagi.
+
 ## Folder data
 
 Semua hasil kerja disimpan sebagai file biasa di `Documents\PanelFlow`, dengan

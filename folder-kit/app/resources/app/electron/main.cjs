@@ -9,6 +9,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const cutDataset = require('./lib/cutDataset.cjs');
 const folderLearn = require('./lib/folderLearn.cjs');
+const suwayomi = require('./lib/suwayomiImport.cjs');
 
 const isDev = !app.isPackaged && !!process.env.VITE_DEV_SERVER_URL;
 const IMG = /\.(png|jpe?g|webp)$/i;
@@ -111,6 +112,42 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   if (isDev) win.loadURL(process.env.VITE_DEV_SERVER_URL);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+}
+
+// ---------------- Suwayomi: chapters downloaded there appear in the Library by themselves
+const suwaCfg = () => {
+  const s = readSettings().suwayomi || {};
+  const dir = s.dir || suwayomi.guessDownloadsDir(root());
+  return { dir, enabled: s.enabled !== false && !!dir, kategori: s.kategori || 'Manhwa' };
+};
+let suwaBusy = false, suwaTimer = null, suwaLast = null;
+const broadcast = (ch, data) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(ch, data); };
+/** Import a few chapters at a time so the window stays responsive; keeps going until nothing is left. */
+async function suwayomiRun(force) {
+  const cfg = suwaCfg();
+  if (suwaBusy || !cfg.dir || (!cfg.enabled && !force)) return suwaLast;
+  suwaBusy = true;
+  const total = { imported: [], waiting: 0, errors: [], at: Date.now() };
+  try {
+    for (;;) {
+      const r = suwayomi.importNew({ root: root(), downloads: cfg.dir, kategori: cfg.kategori, limit: 3 });
+      total.imported.push(...r.imported);
+      total.waiting = r.waiting;
+      total.errors.push(...r.errors);
+      if (r.imported.length) broadcast('suwayomi:imported', { imported: r.imported, done: !r.more });
+      if (!r.more) break;
+      await new Promise((ok) => setTimeout(ok, 30));
+    }
+  } catch (e) { total.errors.push(e.message); }
+  finally { suwaBusy = false; }
+  if (total.errors.length) console.warn('[PanelFlow] impor Suwayomi:', total.errors.join('; '));
+  suwaLast = total;
+  return total;
+}
+function suwayomiSchedule() {
+  clearInterval(suwaTimer);
+  suwaTimer = setInterval(() => { suwayomiRun(false).catch(() => {}); }, 30000);
+  setTimeout(() => { suwayomiRun(false).catch(() => {}); }, 3000);
 }
 
 function registerIpc() {
@@ -587,12 +624,39 @@ function registerIpc() {
     return `data:${ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext}`};base64,${fs.readFileSync(abs).toString('base64')}`;
   });
   ipcMain.handle('cuts:recordImported', (_e, records) => cutDataset.appendCutRecords(datasetDir(), records, { skipSame: true }));
+  // Suwayomi import settings and "Impor sekarang"
+  ipcMain.handle('suwayomi:get', () => {
+    const cfg = suwaCfg();
+    let pending = 0, exists = false;
+    try { exists = !!cfg.dir && fs.existsSync(suwayomi.mangasDir(cfg.dir)); if (exists) pending = suwayomi.pendingCount(root(), cfg.dir); } catch { /* ignore */ }
+    return { ...cfg, exists, pending, busy: suwaBusy, last: suwaLast };
+  });
+  ipcMain.handle('suwayomi:set', (_e, patch) => {
+    const st = readSettings();
+    const cur = st.suwayomi || {};
+    const next = { ...cur };
+    if ('enabled' in patch) next.enabled = !!patch.enabled;
+    if ('kategori' in patch) next.kategori = safeName(patch.kategori, 'Manhwa');
+    writeSettings({ ...st, suwayomi: next });
+    if (next.enabled !== false) setTimeout(() => { suwayomiRun(false).catch(() => {}); }, 200);
+    return true;
+  });
+  ipcMain.handle('suwayomi:chooseDir', async () => {
+    const r = await dialog.showOpenDialog({ title: 'Pilih folder unduhan Suwayomi (biasanya ...\\Suwayomi\\data\\downloads)', defaultPath: suwaCfg().dir || root(), properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const st = readSettings();
+    writeSettings({ ...st, suwayomi: { ...(st.suwayomi || {}), dir: r.filePaths[0] } });
+    return r.filePaths[0];
+  });
+  ipcMain.handle('suwayomi:run', () => suwayomiRun(true));
+  ipcMain.handle('suwayomi:skipExisting', () => { const cfg = suwaCfg(); return cfg.dir ? suwayomi.markAllSeen(root(), cfg.dir) : 0; });
 }
 
 app.whenReady().then(() => {
   try { const m = migrateLayout(root()); if (m.length) console.log('[PanelFlow] dirapikan:', m.join(', ')); } catch { /* ignore */ }
   registerIpc();
   createWindow();
+  suwayomiSchedule();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
