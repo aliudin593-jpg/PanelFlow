@@ -43,6 +43,25 @@ he kept. `editStats` says what he did: `adjusted` (edges moved), `added`
 - `datasetSummary().suggestionAccuracy` = how close the last 30 guesses were to
   his final cut; `style-profile.json` → `history[].suggestionAccuracy` shows it
   over time. Report this trend: it is the clearest sign the learning works.
+- **Deleted boxes are learned separately** (`profile.reject`, see `rejectExamplesOf` / `rejects` in
+  `cutLearning.ts`). Every Gaya Saya box he removed is a "delete" example, every box he kept or drew is a
+  "keep" example. Each example has look features (`boxFeatures`: width, height, shape, brightness, ink,
+  plain background, colour, edges) and a content hash (`boxHash`, trimmed to the content so a loosely
+  boxed banner still matches). `suggestCutsLocal` drops a guessed box when its hash matches a deleted box
+  (title logo, "Read at ..." scanlator banner repeat in every chapter) or when most look-alike examples
+  were deleted (lone speech balloon, thin strip of an almost empty page). Deletions from older records
+  stay in the model even after the page is cut again.
+  `profile.rejectStats` = leave-one-page-out check: of his deletions, how many the filter removes by
+  itself, and how many kept boxes it would wrongly drop (must stay ~0; if not, raise the 0.6 vote or the
+  minimum of 3 deleted neighbours in `rejects`).
+- Patterns Dicky always deletes (Dec 2026, Barbarian Chapter 4): the title logo on the first page,
+  a box around only a speech balloon (he never keeps a balloon alone), narrow side strips on a mostly
+  blank page, scanlator credit banners at the end. Never "fix" these by hand-coded rules; make sure
+  the reject model learns them from his deletions.
+- Numbers shown to Dicky must be honest: after a corrected save the app shows how much of the guess he
+  kept (`correctionReport`, pooled over all boxes of the chapter) and how the new guess does on the same
+  pages. `Saran tepat` is pooled over boxes too, so a few deleted boxes in a long chapter are visible.
+  `profile.score` is only the gutter cutter's fit and must not be presented as "how well I learned".
 - When studying, start from corrected records
   (`suggestion != null && adjusted+added+removed > 0`): each one is a concrete
   "here Gaya Saya was wrong" example. Group them by what changed (missed
