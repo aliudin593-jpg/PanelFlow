@@ -71,10 +71,12 @@ async function listVoices({ baseUrl, exePath }) {
 }
 
 /** Text -> audio bytes (WAV when the engine supports it). */
-async function speak({ baseUrl, exePath, model, voice, text, speed, apiKey }) {
+async function speak({ baseUrl, exePath, model, voice, text, speed, apiKey, language, seed, num_step, guidance_scale }) {
   await ensureRunning({ baseUrl, exePath });
   const base = baseUrl.replace(/\/+$/, '');
-  const body = JSON.stringify({ model: model || undefined, voice: voice || undefined, input: text, response_format: 'wav', speed: speed || undefined });
+  // language + fixed seed keep one consistent voice across all panels (VoiceStudio otherwise varies per request)
+  const body = JSON.stringify({ model: model || undefined, voice: voice || undefined, input: text, response_format: 'wav', speed: speed || undefined,
+    language: language || undefined, seed: seed ?? undefined, num_step: num_step ?? undefined, guidance_scale: guidance_scale ?? undefined });
   const headers = { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) };
   const urls = [`${base}/audio/speech`];
   if (!/\/v1$/.test(base)) urls.push(`${originOf(base)}/v1/audio/speech`);

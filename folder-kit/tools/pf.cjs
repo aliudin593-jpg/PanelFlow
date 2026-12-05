@@ -134,11 +134,12 @@ async function makeAudio(rel, cfg, onLog = console.log) {
   let made = 0, reused = 0;
   for (const it of items) {
     if (!it.text) continue;
-    const key = crypto.createHash('sha1').update(`${vs.model}|${vs.voice}|${vs.speed}|${it.text}`).digest('hex');
+    const key = crypto.createHash('sha1').update(`${vs.model}|${vs.voice}|${vs.speed}|${vs.language || ''}|${vs.seed ?? ''}|${vs.num_step ?? ''}|${vs.guidance_scale ?? ''}|${it.text}`).digest('hex');
     const wav = path.join(dir, it.name + '.wav');
     if (cache[it.name] === key && fs.existsSync(wav)) { reused++; continue; }
     onLog(`  suara ${it.name} ...`);
-    const buf = await voiceStudio.speak({ baseUrl: vs.baseUrl, exePath: vs.exePath, model: vs.model, voice: vs.voice, speed: vs.speed, text: it.text });
+    const buf = await voiceStudio.speak({ baseUrl: vs.baseUrl, exePath: vs.exePath, model: vs.model, voice: vs.voice, speed: vs.speed, text: it.text,
+      language: vs.language, seed: vs.seed, num_step: vs.num_step, guidance_scale: vs.guidance_scale });
     fs.writeFileSync(wav, Buffer.from(buf));
     cache[it.name] = key;
     fs.writeFileSync(cacheFile, JSON.stringify(cache, null, 2));
