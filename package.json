@@ -1,16 +1,27 @@
 {
-  "name": "react-example",
+  "name": "panelflow",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "desktop:dev": "concurrently -k -n vite,electron \"vite --port=5173 --strictPort\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
+    "desktop:start": "vite build && electron .",
+    "desktop:build": "vite build && electron-builder --win --x64",
+    "cuts:analyze": "node scripts/cut-style/analyze.mjs",
+    "cuts:export-yolo": "node scripts/cut-style/export-yolo.mjs",
+    "test:video": "node scripts/test-video-render.mjs",
+    "desktop:folder": "vite build && electron-builder --win dir --x64"
   },
   "dependencies": {
+    "ffmpeg-static": "^5.3.0"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@base-ui/react": "^1.3.0",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
@@ -18,11 +29,20 @@
     "@fontsource-variable/geist": "^5.2.8",
     "@google/genai": "^1.49.0",
     "@tailwindcss/vite": "^4.1.14",
+    "@types/canvas-confetti": "^1.9.0",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.0.4",
+    "autoprefixer": "^10.4.21",
     "canvas-confetti": "^1.9.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "concurrently": "^10.1.0",
+    "cross-env": "^10.1.0",
     "dotenv": "^17.2.3",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
     "idb": "^8.0.3",
     "jszip": "^3.10.1",
     "lucide-react": "^0.546.0",
@@ -34,18 +54,59 @@
     "shadcn": "^4.2.0",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.5.0",
-    "tw-animate-css": "^1.4.0",
-    "vite": "^6.2.0"
-  },
-  "devDependencies": {
-    "@types/canvas-confetti": "^1.9.0",
-    "@types/node": "^22.14.0",
-    "@types/react": "^19.2.14",
-    "@types/react-dom": "^19.2.3",
-    "autoprefixer": "^10.4.21",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.21.0",
+    "tw-animate-css": "^1.4.0",
     "typescript": "~5.8.2",
-    "vite": "^6.2.0"
+    "vite": "^6.2.0",
+    "wait-on": "^9.5.1"
+  },
+  "productName": "PanelFlow",
+  "description": "PanelFlow: comic panels + AI narration + TTS into videos (web and desktop)",
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "com.panelflow.desktop",
+    "productName": "PanelFlow",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "!node_modules/ffmpeg-static/ffmpeg",
+      "!node_modules/ffmpeg-static/ffmpeg.README",
+      "!node_modules/ffmpeg-static/ffmpeg.LICENSE"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "electron/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "PanelFlow-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "PanelFlow-Portable-${version}.${ext}"
+    },
+    "asar": false,
+    "electronLanguages": [
+      "en-US",
+      "id"
+    ]
   }
 }

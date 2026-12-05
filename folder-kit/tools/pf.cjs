@@ -1,0 +1,291 @@
+#!/usr/bin/env node
+// PanelFlow folder tools. Run from anywhere:  tools\panelflow.cmd <command> ...
+//
+//   status [Kategori/Judul[/Chapter]]      what is ready: panels, texts, audio
+//   voices                                 list VoiceStudio voices
+//   audio  <Kategori/Judul/Chapter>        make narration WAVs with VoiceStudio (cached)
+//   video  <Kategori/Judul/Chapter> [...]  make one MP4 (several chapters = merged)
+//   video  <Kategori/Judul> --from 1 --to 10   merge chapters by position
+//   options: --out "name"  --no-subs  --no-cards  --no-motion  --portrait
+//
+// Folder layout (next to this tools folder):
+//   Panels/<Kategori>/<Judul>/<Chapter>/Potongan/01.png ...  cut panels, in reading order (file name order)
+//   Panels/<Kategori>/<Judul>/<Chapter>/Asli/page-01.png ... original long pages
+//   (older layout still read: panels loose in <Chapter>/, pages in Halaman/<Kategori>/<Judul>/<Chapter>/)
+//   Teks/<Kategori>/<Judul>/<Chapter>/01.txt ...     narration per panel (same base name as the panel)
+//   Teks/<Kategori>/<Judul>/_codex.txt               story memory for the title
+//   Audio/<Kategori>/<Judul>/<Chapter>/01.wav ...    narration audio
+//   Video/<Kategori>/<Judul>/<Chapter>/<Judul Chapter>.mp4    finished videos
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const voiceStudio = require('./lib/voiceStudio.cjs');
+const { renderVideo, concatParts } = require('./lib/videoRender.cjs');
+const { composeFrame, composeSubtitle, composeTitleCard, findFont } = require('./lib/compose.cjs');
+
+const ROOT = path.resolve(__dirname, '..');
+const DIRS = { panels: 'Panels', pages: 'Halaman', text: 'Teks', audio: 'Audio', video: 'Video' };
+const IMG = /\.(png|jpe?g|webp)$/i;
+const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+function loadConfig() {
+  const f = path.join(__dirname, 'config.json');
+  const c = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};
+  c.voiceStudio ||= {}; c.video ||= {};
+  return c;
+}
+
+function ffmpegPath(cfg) {
+  const exe = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  const local = [cfg.ffmpeg, path.join(__dirname, 'bin', exe),
+    // the copy that ships with the PanelFlow cutting app
+    path.join(ROOT, 'app', 'resources', 'app', 'node_modules', 'ffmpeg-static', exe)];
+  for (const f of local) if (f && fs.existsSync(f)) return f;
+  try { return require('ffmpeg-static'); } catch {}
+  return 'ffmpeg'; // from PATH
+}
+
+const POT = 'Potongan', ASLI = 'Asli';
+const relParts = (rel) => String(rel || '').split(/[\\/]+/).filter(Boolean);
+const abs = (tree, rel) => {
+  const ch = path.join(ROOT, DIRS.panels, ...relParts(rel));
+  if (tree === 'panels') return fs.existsSync(path.join(ch, POT)) ? path.join(ch, POT) : ch;
+  if (tree === 'pages' && fs.existsSync(path.join(ch, ASLI))) return path.join(ch, ASLI);
+  return path.join(ROOT, DIRS[tree], ...relParts(rel));
+};
+const chapterRoot = (rel) => path.join(ROOT, DIRS.panels, ...relParts(rel));
+const list = (dir, re) => { try { return fs.readdirSync(dir).filter((f) => re.test(f) && !f.startsWith('.')).sort(natural); } catch { return []; } };
+const subdirs = (dir) => { try { return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.') && !d.name.startsWith('_')).map((d) => d.name).sort(natural); } catch { return []; } };
+const base = (f) => f.replace(/\.[^.]+$/, '');
+
+/** Panels of a chapter with their narration text (if any). */
+function chapterItems(rel) {
+  const pdir = abs('panels', rel);
+  const panels = list(pdir, IMG);
+  if (!panels.length) throw new Error(`Tidak ada gambar di ${pdir}`);
+  return panels.map((f) => {
+    const tf = path.join(abs('text', rel), base(f) + '.txt');
+    const text = fs.existsSync(tf) ? fs.readFileSync(tf, 'utf8').trim() : '';
+    return { name: base(f), image: path.join(pdir, f), text };
+  });
+}
+
+function parseArgs(argv) {
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const k = a.slice(2);
+      if (['from', 'to', 'out', 'voice'].includes(k)) out[k] = argv[++i];
+      else out[k] = true;
+    } else out._.push(a);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- status
+function status(rel) {
+  const start = rel ? chapterRoot(rel) : path.join(ROOT, DIRS.panels);
+  const rows = [];
+  const walk = (dir, parts) => {
+    const isChapter = fs.existsSync(path.join(dir, POT));
+    const imgs = list(isChapter ? path.join(dir, POT) : dir, IMG);
+    if (imgs.length) {
+      const r = parts.join('/');
+      const texts = imgs.filter((f) => fs.existsSync(path.join(abs('text', r), base(f) + '.txt'))).length;
+      const audio = imgs.filter((f) => fs.existsSync(path.join(abs('audio', r), base(f) + '.wav'))).length;
+      const pages = list(abs('pages', r), IMG).length;
+      rows.push(`${r}  |  panel ${imgs.length}  |  halaman ${pages}  |  teks ${texts}/${imgs.length}  |  audio ${audio}/${imgs.length}`);
+    }
+    if (isChapter) return;
+    for (const s of subdirs(dir)) if (s !== POT && s !== ASLI) walk(path.join(dir, s), [...parts, s]);
+  };
+  walk(start, rel ? rel.split(/[\\/]+/) : []);
+  console.log(rows.length ? rows.join('\n') : 'Belum ada panel.');
+}
+
+// ---------------------------------------------------------------- voice per title
+// (tools\suara-judul.json from older versions is no longer used: one voice for all titles)
+/** One narrator for everything (Dicky's own voice, set in config.json voiceStudio.voice), always Indonesian. */
+function voiceFor(_rel, cfg) {
+  return cfg.voiceStudio.voice;
+}
+
+// ---------------------------------------------------------------- audio
+async function makeAudio(rel, cfg, onLog = console.log) {
+  const vs = { ...cfg.voiceStudio, voice: voiceFor(rel, cfg), language: cfg.voiceStudio.language || 'id' };
+  const items = chapterItems(rel);
+  const dir = abs('audio', rel);
+  fs.mkdirSync(dir, { recursive: true });
+  const cacheFile = path.join(dir, '.audio-cache.json');
+  const cache = fs.existsSync(cacheFile) ? JSON.parse(fs.readFileSync(cacheFile, 'utf8')) : {};
+  let made = 0, reused = 0;
+  for (const it of items) {
+    if (!it.text) continue;
+    const key = crypto.createHash('sha1').update(`${vs.model}|${vs.voice}|${vs.speed}|${vs.language || ''}|${vs.seed ?? ''}|${vs.num_step ?? ''}|${vs.guidance_scale ?? ''}|${it.text}`).digest('hex');
+    const wav = path.join(dir, it.name + '.wav');
+    if (cache[it.name] === key && fs.existsSync(wav)) { reused++; continue; }
+    onLog(`  suara ${it.name} ...`);
+    const buf = await voiceStudio.speak({ baseUrl: vs.baseUrl, exePath: vs.exePath, model: vs.model, voice: vs.voice, speed: vs.speed, text: it.text,
+      language: vs.language, seed: vs.seed, num_step: vs.num_step, guidance_scale: vs.guidance_scale });
+    fs.writeFileSync(wav, Buffer.from(buf));
+    cache[it.name] = key;
+    fs.writeFileSync(cacheFile, JSON.stringify(cache, null, 2));
+    made++;
+  }
+  onLog(`Audio ${rel}: ${made} baru, ${reused} dipakai ulang, ${items.filter((i) => !i.text).length} panel tanpa teks.`);
+}
+
+/** Duration of a WAV from its header (PCM / IEEE float). */
+function wavDuration(file) {
+  const b = fs.readFileSync(file);
+  if (b.toString('ascii', 0, 4) !== 'RIFF') return null;
+  let off = 12, byteRate = 0;
+  while (off + 8 <= b.length) {
+    const id = b.toString('ascii', off, off + 4), size = b.readUInt32LE(off + 4);
+    if (id === 'fmt ') byteRate = b.readUInt32LE(off + 16);
+    if (id === 'data') return byteRate ? Math.min(size, b.length - off - 8) / byteRate : null;
+    off += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- video
+function resolveChapters(args) {
+  if (args.from || args.to) {
+    const title = args._[0];
+    const chapters = subdirs(chapterRoot(title)).filter((c) => c !== POT && c !== ASLI);
+    const a = Math.max(1, parseInt(args.from || '1', 10)), b = Math.min(chapters.length, parseInt(args.to || String(chapters.length), 10));
+    return chapters.slice(a - 1, b).map((c) => `${title}/${c}`);
+  }
+  return args._;
+}
+
+async function makeVideo(args, cfg) {
+  const rels = resolveChapters(args);
+  if (!rels.length) throw new Error('Sebutkan chapter, mis. video "Manhwa/Judul/Chapter 1"');
+  const v = { ...cfg.video };
+  if (args['no-subs']) v.subtitles = false;
+  if (args['no-cards']) v.titleCards = false;
+  if (args['no-motion']) v.motion = false;
+  let W = v.width || 1920, H = v.height || 1080;
+  if (args.portrait) [W, H] = [Math.min(W, H), Math.max(W, H)];
+  const ffmpeg = ffmpegPath(cfg);
+  const merged = rels.length > 1;
+  const nameOf = (r) => r.split('/').filter(Boolean);
+  const first = nameOf(rels[0]), last = nameOf(rels[rels.length - 1]);
+  const outName = (args.out || (merged ? `${first[1] || first[0]} ${first[first.length - 1]}-${last[last.length - 1]}` : first.slice(1).join(' ') || first[0]))
+    .replace(/[<>:"/\\|?*]+/g, '_');
+  // tidy: Video\<Kategori>\<Judul>\<Chapter>\file.mp4 (merged chapters: folder "Chapter 1-Chapter 10")
+  const safe = (s) => s.replace(/[<>:"/\\|?*]+/g, '_');
+  const chapterFolder = merged ? `${first[first.length - 1]}-${last[last.length - 1]}` : first[first.length - 1];
+  const outDir = first.length >= 3 ? path.join(ROOT, DIRS.video, safe(first[0]), safe(first[1]), safe(chapterFolder)) : path.join(ROOT, DIRS.video);
+  fs.mkdirSync(outDir, { recursive: true });
+  const outPath = path.join(outDir, `${outName}.mp4`);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'panelflow-'));
+  const parts = [];
+  let total = 0;
+  try {
+    for (const rel of rels) {
+      console.log(`== ${rel}`);
+      const items = chapterItems(rel);
+      if (items.some((i) => i.text)) await makeAudio(rel, cfg);
+      const segs = [];
+      const parts3 = nameOf(rel);
+      if (merged && v.titleCards !== false) {
+        const card = path.join(work, `card-${parts.length}.png`);
+        await composeTitleCard({ ffmpeg, background: items[0].image, out: card, workDir: work, width: W, height: H, title: parts3[parts3.length - 1], subtitle: parts3[parts3.length - 2] || '', font: cfg.font });
+        segs.push({ framePath: card, minDuration: 2 });
+      }
+      for (const it of items) {
+        const frame = path.join(work, `f-${parts.length}-${it.name}.png`.replace(/[^\w.\-]+/g, '_'));
+        await composeFrame({ ffmpeg, panel: it.image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
+        const sub = v.subtitles !== false && it.text
+          ? await composeSubtitle({ ffmpeg, out: frame.replace(/\.png$/, '-sub.png'), workDir: work, width: W, height: H, subtitle: it.text, font: cfg.font })
+          : null;
+        const wav = path.join(abs('audio', rel), it.name + '.wav');
+        const hasAudio = it.text && fs.existsSync(wav);
+        segs.push({ framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
+      }
+      // render in parts of up to 40 panels, one chapter never shares a part with another
+      for (let i = 0; i < segs.length; i += 40) {
+        const part = path.join(work, `part-${String(parts.length).padStart(4, '0')}.mp4`);
+        console.log(`  render bagian ${parts.length + 1} (${Math.min(40, segs.length - i)} gambar) ...`);
+        const r = await renderVideo({ ffmpegPath: ffmpeg, outPath: part, width: W, height: H, fps: v.fps || 30, quality: v.quality, transition: Math.max(0.8, v.transition ?? 0.9), motion: v.motion !== false, motionOffset: parts.length * 3, segments: segs.slice(i, i + 40) });
+        parts.push(part);
+        total += r.duration;
+      }
+    }
+    let music = v.music && fs.existsSync(path.resolve(ROOT, v.music)) ? path.resolve(ROOT, v.music) : null;
+    if (!music) { const m = list(path.join(ROOT, 'Musik'), /\.(mp3|wav|m4a|ogg)$/i)[0]; if (m) music = path.join(ROOT, 'Musik', m); }
+    console.log(`Menggabungkan ${parts.length} bagian${music ? ' + musik' : ''} ...`);
+    await concatParts({ ffmpegPath: ffmpeg, parts, outPath, workDir: work, musicPath: music, musicVolume: v.musicVolume ?? 0.15 });
+    console.log(`SELESAI: ${outPath} (${Math.floor(total / 60)} menit ${Math.round(total % 60)} detik)`);
+    return outPath;
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------- lembar panel (hemat token)
+/**
+ * Contact sheets for writing the narration: every panel of a chapter, numbered, 8 per sheet
+ * (4 x 2, 1600 x 1200). Reading these costs ~2.6k tokens per 8 panels, far less than reading
+ * every panel or the long original pages one by one. Written to %TEMP%\panelflow-lembar\...
+ */
+async function makeSheets(rel, cfg) {
+  const { spawnSync } = require('node:child_process');
+  const items = chapterItems(rel);
+  const ff = ffmpegPath(cfg);
+  const out = path.join(os.tmpdir(), 'panelflow-lembar', relParts(rel).join(' - ').replace(/[<>:"/\\|?*]+/g, '_'));
+  fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out, { recursive: true });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-sheet-'));
+  const font = findFont(cfg.font);
+  if (font) fs.copyFileSync(font, path.join(work, 'font.ttf'));
+  try {
+    items.forEach((it, i) => {
+      const label = font ? `,drawtext=fontfile=font.ttf:text='${it.name}':x=8:y=8:fontsize=40:fontcolor=white:box=1:boxcolor=red@0.85:boxborderw=6` : '';
+      const r = spawnSync(ff, ['-y', '-hide_banner', '-loglevel', 'error', '-i', it.image, '-vf',
+        `scale=400:600:force_original_aspect_ratio=decrease,pad=400:600:(ow-iw)/2:(oh-ih)/2:color=white${label}`,
+        '-frames:v', '1', `t${String(i).padStart(4, '0')}.png`], { cwd: work, windowsHide: true });
+      if (r.status !== 0) throw new Error(`Gagal membuat lembar untuk ${it.name}: ${String(r.stderr).slice(0, 300)}`);
+    });
+    const r = spawnSync(ff, ['-y', '-hide_banner', '-loglevel', 'error', '-framerate', '1', '-i', 't%04d.png',
+      '-vf', 'tile=4x2:padding=8:margin=8:color=0x222222', path.join(out, 'lembar-%02d.png')], { cwd: work, windowsHide: true });
+    if (r.status !== 0) throw new Error('Gagal menggabungkan lembar: ' + String(r.stderr).slice(0, 300));
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+  const sheets = list(out, /\.png$/i);
+  console.log(`${items.length} panel -> ${sheets.length} lembar (8 panel per lembar, nomor merah = nama panel):`);
+  for (const f of sheets) console.log('  ' + path.join(out, f));
+  console.log(`Perkiraan token membaca semua lembar: ~${Math.round(sheets.length * 2.6)} ribu.`);
+  return sheets.map((f) => path.join(out, f));
+}
+
+// ---------------------------------------------------------------- main
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const args = parseArgs(rest);
+  const cfg = loadConfig();
+  if (args.voice) console.log('Catatan: --voice diabaikan, PanelFlow hanya memakai satu suara (config.json voiceStudio.voice).');
+  switch (cmd) {
+    case 'status': return status(args._[0]);
+    case 'voices': {
+      const v = await voiceStudio.listVoices(cfg.voiceStudio);
+      console.log(v.length ? v.map((x) => `${x.id}\t${x.name}`).join('\n') : 'Tidak ada daftar suara dari VoiceStudio.');
+      console.log(`\nDipakai: ${cfg.voiceStudio.voice} (satu suara untuk semua judul, bahasa ${cfg.voiceStudio.language || 'id'})`);
+      return;
+    }
+    case 'audio': for (const r of args._) await makeAudio(r, cfg); return;
+    case 'lembar': for (const r of args._) await makeSheets(r, cfg); return;
+    case 'video': await makeVideo(args, cfg); return;
+    default:
+      console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 12).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+  }
+}
+
+if (require.main === module) {
+  main().catch((e) => { console.error('GAGAL:', e.message); process.exit(1); });
+}
+
+module.exports = { makeSheets, chapterItems, makeAudio, makeVideo, status, wavDuration, ROOT };

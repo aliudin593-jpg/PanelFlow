@@ -24,6 +24,8 @@ export interface Title {
   categoryId: string;
   coverUrl?: string;
   createdAt: number;
+  /** story memory: names, looks and synopsis remembered across chapters */
+  codex?: import('./services/storyMemory').StoryCodex;
 }
 
 export interface Category {

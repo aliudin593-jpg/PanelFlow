@@ -1,0 +1,14 @@
+<!doctype html>
+<html><body><pre id="out">running</pre>
+<script type="module">
+import { renderPanelFrame, renderTitleCard } from '/src/services/frameRenderer.ts';
+const c = document.createElement('canvas'); c.width = 600; c.height = 800; const g = c.getContext('2d');
+const gr = g.createLinearGradient(0, 0, 600, 800); gr.addColorStop(0, '#d94'); gr.addColorStop(1, '#269'); g.fillStyle = gr; g.fillRect(0, 0, 600, 800);
+g.fillStyle = '#fff'; g.beginPath(); g.ellipse(300, 300, 120, 160, 0, 0, 7); g.fill(); g.fillStyle = '#000'; g.font = 'bold 40px sans-serif'; g.fillText('PANEL', 230, 650);
+const buf = await renderPanelFrame(c.toDataURL(), { width: 1920, height: 1080, subtitle: 'Ardan menatap pedang itu, lalu berbisik pelan.' });
+const card = await renderTitleCard('Chapter 2', 'Pedang Merah', { width: 1920, height: 1080, backgroundUrl: c.toDataURL() });
+const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b)).replace(/[\s\S]/g, x => x));
+const toB64 = (ab) => { let s = ''; const u = new Uint8Array(ab); for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); return btoa(s); };
+window.frame = toB64(buf); window.card = toB64(card);
+document.getElementById('out').textContent = 'RESULT PASS';
+</script></body></html>

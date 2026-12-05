@@ -1,0 +1,46 @@
+<!doctype html>
+<!--
+  Self-test for narration from original pages + story codex.
+  Needs a mock OpenAI-compatible server on :5299 (see /tmp/mock/oai.cjs during development).
+-->
+<html><body><pre id="out">running</pre>
+<script type="module">
+import { applyAiSettings, DEFAULT_AI_SETTINGS } from '/src/services/ai.ts';
+import { generateChapterScripts, planSegments } from '/src/services/scriptWriter.ts';
+import { codexToText, parseCodexText, mergeCodex } from '/src/services/storyMemory.ts';
+const out = document.getElementById('out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+const page = (W, H) => { const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.fillStyle = '#888'; g.fillRect(20, 20, W - 40, H / 3); return c.toDataURL('image/jpeg'); };
+try {
+  applyAiSettings({ ...DEFAULT_AI_SETTINGS, provider: 'openai', openaiBaseUrl: 'http://localhost:5299/v1', openaiKey: 'x', openaiModel: 'mock' });
+  const manga = page(800, 1200), strip = page(720, 7200);
+  const panels = [
+    { id: 'a', imageUrl: manga, pageUrl: manga, rect: { x: 0, y: 0, width: 1000, height: 300 } },
+    { id: 'b', imageUrl: manga, pageUrl: manga, rect: { x: 500, y: 320, width: 500, height: 300 } },
+    { id: 'c', imageUrl: manga, pageUrl: manga, rect: { x: 0, y: 320, width: 480, height: 300 } },
+    ...Array.from({ length: 8 }, (_, i) => ({ id: 's' + i, imageUrl: strip, pageUrl: strip, rect: { x: 0, y: i * 120 + 10, width: 1000, height: 100 } })),
+    { id: 'loose', imageUrl: page(300, 200) },
+  ];
+  const segs = planSegments(panels.filter(p => p.pageUrl === strip), 720, 7200);
+  log('strip segments', segs.length, segs.map(s => `${Math.round(s.y0)}-${Math.round(s.y1)}:${s.panels.length}`).join(' '));
+  const r = await generateChapterScripts({ panels, language: 'Indonesian', scriptLength: 'Normal', chapterName: 'Ch 1', codex: { synopsis: '', entries: [] } });
+  const calls = await (await fetch('http://localhost:5299/log')).json();
+  log('calls', calls.length, 'images per call', calls.map(c => c.imgs.length).join(','));
+  log('scripts', r.scripts.length, r.scripts.map(s => s.id + '=' + s.script).join(' | '));
+  log('codex', JSON.stringify(r.codex));
+  const second = calls[1].texts.includes('Learned earlier in this chapter') && calls[1].texts.includes('Ardan');
+  const sysSame = calls[0].sys === calls[1].sys;
+  log('second call knows Ardan', second, 'system cached (unchanged)', sysSame);
+  // next chapter: name is in the system prompt
+  const r2 = await generateChapterScripts({ panels: panels.slice(0, 1), language: 'Indonesian', scriptLength: 'Normal', chapterName: 'Ch 2', codex: r.codex });
+  const calls2 = await (await fetch('http://localhost:5299/log')).json();
+  const ch2sys = calls2[calls2.length - 2].sys;
+  log('chapter 2 system has Ardan + synopsis', /Ardan \[tokoh\].*rambut putih/.test(ch2sys), /Story so far: Ardan menemukan pedang/.test(ch2sys));
+  const txt = codexToText(r.codex, 'Judul'); const back = parseCodexText(txt);
+  log('text roundtrip', JSON.stringify(back.entries) === JSON.stringify(r.codex.entries.map(({ name, kind, aliases, looks, notes, first, last }) => ({ name, kind, aliases, looks, notes, first, last }))), back.synopsis === r.codex.synopsis);
+  const renamed = mergeCodex({ synopsis: '', entries: [{ name: 'pria berjubah hitam', kind: 'tokoh', aliases: [], looks: 'jubah hitam', notes: '' }] }, [{ name: 'Kael', kind: 'tokoh', aliases: '', looks: '', notes: 'pembunuh bayaran', renameFrom: 'pria berjubah hitam' }], 'Ch 9');
+  log('rename', JSON.stringify(renamed.entries));
+  const pass = segs.length >= 2 && r.scripts.length === panels.length && second && sysSame && /Ardan \[tokoh\]/.test(ch2sys) && renamed.entries[0].name === 'Kael' && renamed.entries[0].aliases[0] === 'pria berjubah hitam' && renamed.entries[0].looks === 'jubah hitam';
+  log('RESULT ' + (pass ? 'PASS' : 'FAIL'));
+} catch (e) { log('RESULT FAIL', e.stack); }
+</script></body></html>

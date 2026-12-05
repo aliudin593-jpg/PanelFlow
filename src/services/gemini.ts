@@ -1,5 +1,6 @@
 
 import { GoogleGenAI, Type } from "@google/genai";
+import { addUsage, type VisionPart } from "./ai";
 
 let customApiKey = "";
 
@@ -47,7 +48,7 @@ export async function generatePanelScripts(
   for (const chunk of chunks) {
     // Await downscaling concurrently for the chunk
     const optimizedChunk = await Promise.all(chunk.map(async p => {
-      const optimizedData = await downscaleForAI(p.imageUrl, 768);
+      const optimizedData = await downscaleForAI(p.imageUrl, 640, 1024);
       return { ...p, data: optimizedData.split(',')[1], mimeType: "image/jpeg" };
     }));
 
@@ -88,6 +89,7 @@ export async function generatePanelScripts(
         });
 
         const text = response.text;
+        addUsage(response.usageMetadata?.promptTokenCount || 0, response.usageMetadata?.candidatesTokenCount || 0);
         if (text) {
           try {
             const parsed = JSON.parse(text);
@@ -106,6 +108,25 @@ export async function generatePanelScripts(
   return allResults;
 }
 
+
+/** Provider-neutral JSON call with images (data URLs) and text; used by scriptWriter. */
+export async function visionJson<T>(system: string, parts: VisionPart[], schema: Record<string, unknown>): Promise<T> {
+  const gparts = parts.map((p) => {
+    if ('text' in p) return { text: p.text };
+    const m = /^data:([^;]+);base64,(.*)$/s.exec(p.image);
+    if (!m) throw new Error('Gambar harus berupa data URL');
+    return { inlineData: { mimeType: m[1], data: m[2] } };
+  });
+  return withRetry(async () => {
+    const response = await getGenAI().models.generateContent({
+      model: "gemini-3-flash-preview",
+      contents: [{ role: 'user', parts: gparts }],
+      config: { systemInstruction: system, responseMimeType: "application/json", responseJsonSchema: schema },
+    });
+    addUsage(response.usageMetadata?.promptTokenCount || 0, response.usageMetadata?.candidatesTokenCount || 0);
+    return JSON.parse(response.text || '{}') as T;
+  });
+}
 
 async function withRetry<T>(operation: () => Promise<T>, maxRetries = 5, baseDelay = 3000): Promise<T> {
   let attempt = 0;
@@ -202,6 +223,7 @@ export async function generateSocialMetadata(
     });
 
     const text = response.text;
+    addUsage(response.usageMetadata?.promptTokenCount || 0, response.usageMetadata?.candidatesTokenCount || 0);
     if (!text) throw new Error("No response from AI for metadata.");
     
     try {
@@ -369,6 +391,73 @@ export async function detectPanels(pageImageUrl: string) {
     } catch (error: any) {
       console.error("Error detecting panels:", error);
       throw error;
+    }
+  });
+}
+
+/**
+ * Panel detection that imitates the user's own past cuts (few-shot).
+ * `examples` are recent pages the user cut by hand, with their boxes
+ * normalised 0..1. Returns boxes normalised 0..1000 like detectPanels.
+ */
+export async function detectPanelsInMyStyle(
+  pageImageUrl: string,
+  examples: { imageUrl: string; boxes: { x: number; y: number; w: number; h: number }[] }[],
+  styleNotes: string = ''
+) {
+  const target = await downscaleForAI(pageImageUrl, 1024, 6000);
+  const exampleParts = (await Promise.all(examples.map(async (ex, i) => {
+    const img = await downscaleForAI(ex.imageUrl, 512, 3000);
+    const boxes = ex.boxes.map(b => ({
+      x: Math.round(b.x * 1000), y: Math.round(b.y * 1000),
+      width: Math.round(b.w * 1000), height: Math.round(b.h * 1000),
+    }));
+    return [
+      { text: `EXAMPLE ${i + 1}: this page was cut by the editor into these panels, in this order (normalised 0-1000):\n${JSON.stringify(boxes)}` },
+      { inlineData: { mimeType: 'image/jpeg', data: img.split(',')[1] } },
+    ];
+  }))).flat();
+
+  const prompt = `
+    You cut comic pages into panels for a narrated video, and you must imitate ONE specific human editor.
+    Study the examples: how tight or loose the editor crops, whether they keep speech bubbles,
+    whether they split or merge panels, what they skip (credits, watermarks, blank space), and their reading order.
+    ${styleNotes ? `Measured style of this editor:\n${styleNotes}` : ''}
+    Then cut the LAST page exactly the way this editor would.
+    Return a JSON array of { x, y, width, height } normalised 0-1000, in the editor's reading order.
+  `;
+
+  return withRetry(async () => {
+    const response = await getGenAI().models.generateContent({
+      model: "gemini-3-flash-preview",
+      contents: [{
+        role: 'user',
+        parts: [
+          { text: prompt },
+          ...exampleParts,
+          { text: 'PAGE TO CUT:' },
+          { inlineData: { mimeType: "image/jpeg", data: target.split(',')[1] } },
+        ],
+      }],
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              x: { type: Type.NUMBER }, y: { type: Type.NUMBER },
+              width: { type: Type.NUMBER }, height: { type: Type.NUMBER },
+            },
+            required: ["x", "y", "width", "height"],
+          },
+        },
+      },
+    });
+    try {
+      return JSON.parse(response.text || '[]') as { x: number; y: number; width: number; height: number }[];
+    } catch {
+      return [];
     }
   });
 }

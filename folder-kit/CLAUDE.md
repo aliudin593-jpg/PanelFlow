@@ -1,0 +1,81 @@
+# PanelFlow (folder kerja Dicky)
+
+Folder ini membuat video narasi komik. Tidak ada API key: **Claude di chat** menulis naskah,
+**VoiceStudio** (aplikasi lokal) membuat suara, **ffmpeg** membuat video. Aplikasi `app\PanelFlow.exe`
+hanya untuk memotong halaman jadi panel.
+
+**Beep: MATI.** Dicky minta beep dimatikan (5 Des 2026). Jangan bunyikan beep sama sekali, baik saat bertanya
+maupun saat selesai, kecuali Dicky sendiri meminta beep lagi di chat.
+
+## Susunan folder
+```
+Panels\<Kategori>\<Judul>\<Chapter>\Potongan\01.png 02.png ...  potongan panel, urutan = nama file
+Panels\<Kategori>\<Judul>\<Chapter>\Asli\page-01.png ...       halaman asli panjang (untuk membaca balon yang terpotong)
+Teks\<Kategori>\<Judul>\<Chapter>\01.txt ...            narasi per panel, nama sama dengan panelnya
+Teks\<Kategori>\<Judul>\_codex.txt                      ingatan cerita per judul (nama tokoh dll.)
+Audio\<Kategori>\<Judul>\<Chapter>\01.wav ...           suara dari VoiceStudio (dibuat skrip)
+Video\<Kategori>\<Judul>\<Chapter>\<Judul Chapter>.mp4    hasil video (ikut pindah bila judul dipindah)
+Musik\                                                  (opsional) musik latar, file pertama dipakai
+tools\                                                  skrip + config.json (suara, resolusi, subtitle)
+_belajar-potong\                                        data belajar gaya potong (dipakai aplikasi)
+```
+
+## "buat naskah <Kategori>/<Judul>/<Chapter>"
+**Bahasa:** semua naskah dan suara HANYA Bahasa Indonesia, apa pun bahasa komiknya.
+**Hemat token** (token hanya terpakai di tahap ini; suara dan render video sepenuhnya skrip, 0 token):
+1. Baca `Teks\<Kategori>\<Judul>\_codex.txt` kalau ada (ringkasan + daftar nama). Jangan baca chapter lama.
+2. Jalankan `tools\panelflow.cmd lembar "<Kategori>/<Judul>/<Chapter>"`: semua panel digabung jadi lembar
+   bernomor (8 panel per lembar, ~2,6 ribu token per lembar). Baca lembar-lembar itu sekali, berurutan.
+   JANGAN membuka panel satu per satu dan jangan membaca semua halaman `Asli\` (strip panjang = paling boros).
+   Buka satu halaman `Asli\` (atau satu panel) hanya kalau sebuah balon terpotong/tidak terbaca di lembar.
+3. Tulis satu file `Teks\...\<Chapter>\<nama panel>.txt` per panel (mis. panel `07.png` -> `07.txt`):
+   narasi Bahasa Indonesia untuk voice-over, 1-3 kalimat, menceritakan aksi dan isi percakapan (bukan menyalin
+   teks komik kata per kata). Cerita nyambung antar panel. Dialog yang terpotong dari panel dimasukkan ke panel
+   terdekat sesuai urutan baca. Jangan tulis nomor panel atau tanda baca aneh (dibaca VoiceStudio).
+4. **Nama**: tokoh/tempat/benda yang ada di codex selalu disebut dengan namanya, jangan "bapak tua itu" atau
+   "pria kurus". Tokoh baru yang disebut namanya -> tambah ke codex. Tokoh penting tanpa nama -> entri sementara
+   (mis. "pria berjubah hitam"); saat namanya muncul, ganti nama entri dan simpan nama lama sebagai alias.
+5. Perbarui `_codex.txt` (format di bawah): tambah/ubah entri, ringkasan maksimal 120 kata.
+6. Jangan menimpa .txt yang sudah ada kecuali diminta (Dicky mungkin sudah mengeditnya).
+
+Format `_codex.txt`:
+```
+# CODEX CERITA: <Judul>
+[RINGKASAN]
+<maks 120 kata>
+
+[ENTRI]
+Nama | jenis (tokoh/tempat/benda/kelompok/jurus) | alias, alias | ciri fisik singkat | catatan/hubungan | chapter pertama - terakhir
+```
+
+## "buat video ..." (jalan di laptop Dicky)
+**Suara:** satu suara saja untuk semua judul: "Narator Indonesia (DickyAsli)" (suara Dicky sendiri, dari
+`D:\Project\Claude Video\Theory of Mungkin\Suara Voice\DickyAsli\ref.wav`; bahasa Indonesia, seed tetap).
+Suara SELALU dibuat dari sampel `voiceStudio.refAudio` + `refText` lewat `/generate` VoiceStudio (seed 58,
+classTemperature 0.6, `"language": "id"`). Jangan pakai profil VoiceStudio (`voiceStudio.voice`), `--voice`, atau
+`tools\suara-judul.json`: profil mengabaikan sampel dan menghasilkan suara acak. Kalau refAudio/refText tidak ada,
+berhenti dan laporkan; jangan pakai suara cadangan. Jangan tanya Dicky soal suara.
+**Standar video = Chapter 1 Barbarian** (disetujui Dicky 6 Des 2026): cukup `tools\panelflow.cmd video "<Kategori/Judul/Chapter>"`
+tanpa opsi tambahan, dengan nilai `config.video` sekarang (1920x1080, 30 fps, High, transisi 0.5, gerakan, subtitle,
+kartu judul, minPanelSeconds 2.5, tanpa musik). Cadangannya `tools\config.standar-chapter1.json`. Jangan ubah
+`config.video` kecuali Dicky sendiri yang meminta. Naskah: `_codex.txt` judul + `NN.txt` per panel, Bahasa Indonesia saja.
+**Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
+memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
+(tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran), tanpa beep, atau
+laporan gagal kalau perintahnya error.
+**Satu video per chapter:** di folder `Video\...\<Chapter>\` hanya boleh ada satu video. Kalau render ulang,
+PINDAHKAN video lama (dan audio lama chapter itu) ke `_Arsip\` dengan struktur folder yang sama sebelum render;
+jangan simpan salinan "(lama)" di folder Video, dan jangan menghapus apa pun.
+Jalankan dari folder ini (Remote Control):
+```
+tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter
+tools\panelflow.cmd lembar "Manhwa/Judul/Chapter 1"          lembar panel bernomor untuk menulis naskah
+tools\panelflow.cmd video "Manhwa/Judul/Chapter 1"           1 chapter
+tools\panelflow.cmd video "Manhwa/Judul/Chapter 1" "Manhwa/Judul/Chapter 2"   gabung
+tools\panelflow.cmd video "Manhwa/Judul" --from 1 --to 10    gabung chapter ke-1 s/d ke-10
+   opsi: --out "nama"  --no-subs  --no-cards  --no-motion  --portrait
+```
+Skrip membuka VoiceStudio sendiri bila belum jalan, membuat audio yang belum ada (cache), lalu merender:
+latar blur dari gambar itu sendiri + warna sinematik + vignette, panel di tengah dengan bayangan dan bingkai,
+gerakan zoom/geser bergantian, transisi bervariasi, kartu judul tiap chapter saat digabung, musik dari `Musik\`.
+Pengaturan (suara, resolusi, subtitle, volume musik) ada di `tools\config.json`.
