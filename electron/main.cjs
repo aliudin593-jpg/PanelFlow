@@ -331,7 +331,12 @@ function registerIpc() {
     if (thumbCache.has(key)) return thumbCache.get(key);
     try {
       let img = nativeImage.createFromPath(f);
-      if (img.isEmpty()) return null;
+      // nativeImage cannot read WebP (Suwayomi pages): send the file, the window makes the small cover
+      if (img.isEmpty()) {
+        const ext = path.extname(f).slice(1).toLowerCase();
+        if (!/^(webp|gif|avif)$/.test(ext) || fs.statSync(f).size > 30 * 1024 * 1024) return null;
+        return `data:image/${ext};base64,${fs.readFileSync(f).toString('base64')}`;
+      }
       const { width, height } = img.getSize();
       // long webtoon strips: keep the top part so the cover is not a thin line
       const h = Math.min(height, Math.round(width * 1.4));

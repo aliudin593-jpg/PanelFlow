@@ -52,6 +52,27 @@ interface Props {
   onCutChapter?: (chapterDir: string) => void;
 }
 
+// covers the main process could not shrink (WebP): shrink here, one at a time, and remember them
+const thumbMemo = new Map<string, string>();
+let thumbQueue: Promise<unknown> = Promise.resolve();
+function shrinkCover(url: string): Promise<string | null> {
+  if (url.length < 400_000 && !/^data:image\/(webp|gif|avif)/.test(url)) return Promise.resolve(url);
+  const job = thumbQueue.then(() => new Promise<string | null>((ok) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth, h = Math.min(img.naturalHeight, Math.round(w * 1.4));
+      const c = document.createElement('canvas');
+      c.width = 360; c.height = Math.max(1, Math.round((h / w) * 360));
+      c.getContext('2d')?.drawImage(img, 0, 0, w, h, 0, 0, c.width, c.height);
+      ok(c.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => ok(null);
+    img.src = url;
+  }));
+  thumbQueue = job.catch(() => null);
+  return job;
+}
+
 function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }) {
   const [url, setUrl] = useState<string | null | undefined>(undefined);
   const [seen, setSeen] = useState(false);
@@ -62,7 +83,9 @@ function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }
     const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { setSeen(true); io.disconnect(); } }, { rootMargin: '300px' });
     io.observe(el); return () => io.disconnect();
   }, []);
-  useEffect(() => { if (!seen) return; let live = true; desktop!.libraryThumb(dir).then((u) => { if (live) setUrl(u); }).catch(() => setUrl(null)); return () => { live = false; }; }, [dir, seen]);
+  useEffect(() => { if (!seen) return; let live = true; const memo = thumbMemo.get(dir);
+    if (memo) { setUrl(memo); return; }
+    desktop!.libraryThumb(dir).then((u) => (u ? shrinkCover(u) : null)).then((u) => { if (u) thumbMemo.set(dir, u); if (live) setUrl(u); }).catch(() => setUrl(null)); return () => { live = false; }; }, [dir, seen]);
   return (
     <div ref={ref} className={`relative bg-foreground/5 overflow-hidden ${box ?? (tall ? 'aspect-[3/4]' : 'aspect-video')}`}>
       {url ? <img src={url} className="absolute inset-0 w-full h-full object-cover object-top" /> : (

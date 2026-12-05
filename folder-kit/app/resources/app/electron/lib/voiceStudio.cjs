@@ -20,7 +20,7 @@ async function isUp(baseUrl) {
 /** Make sure VoiceStudio's engine answers; launch the app if needed (up to ~90 s). */
 async function ensureRunning({ baseUrl, exePath }) {
   if (await isUp(baseUrl)) return { started: false };
-  if (!exePath || !fs.existsSync(exePath)) throw new Error(`VoiceStudio tidak berjalan dan aplikasinya tidak ditemukan di "${exePath}". Buka VoiceStudio dulu atau perbaiki lokasinya di Pengaturan AI.`);
+  if (!exePath || !fs.existsSync(exePath)) throw new Error(`VoiceStudio tidak berjalan dan aplikasinya tidak ditemukan di "${exePath}". Buka VoiceStudio dulu, atau perbaiki "voiceStudio.exePath" di tools\\config.json.`);
   spawn(exePath, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
   for (let i = 0; i < 45; i++) {
     await sleep(2000);

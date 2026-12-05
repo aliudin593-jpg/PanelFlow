@@ -22,7 +22,7 @@ let failedAt = 0; // one slow start per run: later chapters fail fast instead of
 async function ensureRunning({ baseUrl, exePath }) {
   if (await isUp(baseUrl)) return { started: false };
   if (Date.now() - failedAt < 5 * 60 * 1000) throw new Error('VoiceStudio belum siap. Buka VoiceStudio, tunggu sampai engine-nya siap, lalu buat videonya lagi.');
-  if (!exePath || !fs.existsSync(exePath)) throw new Error(`VoiceStudio tidak berjalan dan aplikasinya tidak ditemukan di "${exePath}". Buka VoiceStudio dulu atau perbaiki lokasinya di Pengaturan AI.`);
+  if (!exePath || !fs.existsSync(exePath)) throw new Error(`VoiceStudio tidak berjalan dan aplikasinya tidak ditemukan di "${exePath}". Buka VoiceStudio dulu, atau perbaiki "voiceStudio.exePath" di tools\\config.json.`);
   spawn(exePath, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
   console.log('Membuka VoiceStudio, menunggu engine siap (maks. 3 menit)...');
   for (let i = 0; i < 90; i++) {

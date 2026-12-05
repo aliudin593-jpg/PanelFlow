@@ -48,6 +48,8 @@ export default function CutterApp() {
   const [cutting, setCutting] = useState(false);
   // all pages joined into one strip with no gap while cutting
   const [strip, setStrip] = useState<StripLayout | null>(null);
+  // the chapter's Asli folder the pages were loaded from: saving must not copy them into it again
+  const [pagesFrom, setPagesFrom] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [target, setTarget] = useState<{ chapterDir: string; panels: string; pages: string; existing: number } | null>(null);
   const [mode, setMode] = useState<'replace' | 'append'>('replace');
@@ -66,7 +68,8 @@ export default function CutterApp() {
   }, []);
 
   const [openAfterSave, setOpenAfterSave] = useState(() => localStorage.getItem(LS_OPEN) === '1');
-  const movePage = (i: number, d: number) => setPages((p) => {
+  const movePage = (i: number, d: number) => { setPagesFrom(null); movePageRaw(i, d); };
+  const movePageRaw = (i: number, d: number) => setPages((p) => {
     const j = i + d;
     if (j < 0 || j >= p.length) return p;
     const n = [...p]; [n[i], n[j]] = [n[j], n[i]]; return n;
@@ -144,6 +147,7 @@ export default function CutterApp() {
         else if (f.type.startsWith('image/')) out.push(await fileToBase64(f));
       }
       setPages((p) => [...p, ...out]);
+      setPagesFrom(null);
       toast.success(`${out.length} halaman ditambahkan`);
     } catch (e: any) {
       toast.error('Gagal memuat: ' + (e?.message || e));
@@ -172,6 +176,7 @@ export default function CutterApp() {
     if (!urls.length) { toast.info('Belum ada halaman asli di chapter ini.'); return; }
     setMeta(t.meta);
     setPages(urls);
+    setPagesFrom(t.pages);
     toast.success(`${urls.length} halaman asli dimuat`);
   };
 
@@ -198,6 +203,7 @@ export default function CutterApp() {
       setMode(t.existing ? 'append' : 'replace');
       setMeta(t.meta);
       setPages(urls);
+      setPagesFrom(t.pages);
       setPending(null);
       await openCutter(urls);
     } catch (e: any) {
@@ -255,7 +261,7 @@ export default function CutterApp() {
     try {
       const usedPages = [...new Set(pending.rects.filter((r) => r.rects.length).map((r) => r.pageIndex))].sort((a, b) => a - b);
       const res = await desktop!.saveCuts({
-        panelsDir: target.panels, pagesDir: target.pages, panels: pending.panels,
+        panelsDir: target.panels, pagesDir: pagesFrom && pagesFrom === target.pages ? null : target.pages, panels: pending.panels,
         pages: mode === 'append' ? usedPages.map((i) => pages[i]) : pages, mode,
         meta: { ...meta, chapterDir: target.chapterDir },
       });
@@ -283,6 +289,7 @@ export default function CutterApp() {
       setPending(null);
       setTarget(null);
       setPages([]);
+      setPagesFrom(null);
       setSelectedChapter(null);
       if (!titleDir && pickTitleDir) { setLibDir(pickTitleDir); setPick({ kategori: pick.kategori, judul: '' }); }
       setLibKey((k) => k + 1);
@@ -381,7 +388,7 @@ export default function CutterApp() {
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-sm">
                 <b>{pages.length} halaman</b>
-                <Button size="sm" variant="ghost" onClick={() => setPages([])}><RotateCcw className="w-3.5 h-3.5 mr-1" />Kosongkan</Button>
+                <Button size="sm" variant="ghost" onClick={() => { setPages([]); setPagesFrom(null); }}><RotateCcw className="w-3.5 h-3.5 mr-1" />Kosongkan</Button>
               </div>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3">
                 {pages.map((p, i) => (
@@ -390,7 +397,7 @@ export default function CutterApp() {
                     <div className="absolute top-1 left-1 text-[10px] font-bold bg-black/70 text-white rounded px-1.5">{i + 1}</div>
                     <div className="absolute inset-x-0 bottom-0 flex justify-between bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity">
                       <button className="px-2 py-1 text-white text-xs disabled:opacity-30" disabled={i === 0} onClick={() => movePage(i, -1)} title="Geser ke kiri">◀</button>
-                      <button className="px-2 py-1 text-red-300 text-xs" onClick={() => setPages((ps) => ps.filter((_, j) => j !== i))} title="Hapus halaman ini">✕</button>
+                      <button className="px-2 py-1 text-red-300 text-xs" onClick={() => { setPages((ps) => ps.filter((_, j) => j !== i)); setPagesFrom(null); }} title="Hapus halaman ini">✕</button>
                       <button className="px-2 py-1 text-white text-xs disabled:opacity-30" disabled={i === pages.length - 1} onClick={() => movePage(i, 1)} title="Geser ke kanan">▶</button>
                     </div>
                   </div>

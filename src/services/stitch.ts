@@ -73,3 +73,30 @@ export function pageBoxToStrip(layout: StripLayout, pageIndex: number, r: Box): 
   const p = layout.pages[pageIndex];
   return { x: r.x, width: r.width, y: ((p.top + (r.y / 1000) * p.height) / layout.height) * 1000, height: (((r.height / 1000) * p.height) / layout.height) * 1000 };
 }
+
+/**
+ * Boxes suggested page by page stop at the page border. A box that ends at the bottom of a page
+ * and one that starts at the top of the next page (overlapping sideways) are one panel: join them.
+ */
+export function joinAcrossPages(layout: StripLayout, boxes: Box[]): Box[] {
+  const toPx = (b: Box) => ({ x: b.x, w: b.width, top: (b.y / 1000) * layout.height, bottom: ((b.y + b.height) / 1000) * layout.height });
+  const borders = layout.pages.slice(1).map((p) => p.top);
+  const near = (v: number, t: number) => Math.abs(v - t) <= Math.max(12, layout.width * 0.02);
+  const sorted = [...boxes].sort((a, b) => a.y - b.y);
+  const out: Box[] = [];
+  for (const b of sorted) {
+    const prev = out[out.length - 1];
+    if (prev) {
+      const A = toPx(prev), B = toPx(b);
+      const border = borders.find((t) => near(A.bottom, t) && near(B.top, t));
+      const overlap = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x);
+      if (border !== undefined && overlap > 0.5 * Math.min(A.w, B.w)) {
+        const x = Math.min(A.x, B.x), r = Math.max(A.x + A.w, B.x + B.w);
+        out[out.length - 1] = { ...prev, x, width: r - x, height: b.y + b.height - prev.y };
+        continue;
+      }
+    }
+    out.push({ ...b });
+  }
+  return out;
+}

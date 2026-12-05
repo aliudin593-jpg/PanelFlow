@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { Scissors, Check, X, Plus, ZoomIn, ZoomOut, Maximize, Move, ArrowsUpFromLine, Wand2, Sparkles, Loader2 } from 'lucide-react';
 import type { SuggestionSource } from '../services/cutLearning';
-import { pageBoxToStrip, type StripLayout } from '../services/stitch';
+import { pageBoxToStrip, joinAcrossPages, type StripLayout } from '../services/stitch';
 
 interface Rect {
   x: number;
@@ -247,7 +247,11 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     if (!isDrawing || !currentRect) return;
     setIsDrawing(false);
     
-    if (Math.abs(currentRect.width) > 5 && Math.abs(currentRect.height) > 5) {
+    // minimum size in screen pixels (in 0-1000 units a tiny box on a long strip of many pages would be huge)
+    const surf = imgRef.current?.getBoundingClientRect();
+    const pxW = surf ? (Math.abs(currentRect.width) / 1000) * surf.width : Math.abs(currentRect.width);
+    const pxH = surf ? (Math.abs(currentRect.height) / 1000) * surf.height : Math.abs(currentRect.height);
+    if (pxW > 8 && pxH > 8) {
       const normalized = {
         x: currentRect.width < 0 ? currentRect.x + currentRect.width : currentRect.x,
         y: currentRect.height < 0 ? currentRect.y + currentRect.height : currentRect.y,
@@ -341,7 +345,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     try {
       // strip: ask per page and place the boxes on the strip
       const rects = strip
-        ? (await Promise.all(strip.pages.map(async (_, i) => (await onSuggest(i, source)).map((r) => pageBoxToStrip(strip, i, r))))).flat()
+        ? joinAcrossPages(strip, (await Promise.all(strip.pages.map(async (_, i) => (await onSuggest(i, source)).map((r) => pageBoxToStrip(strip, i, r))))).flat())
         : await onSuggest(currentPageIndex, source);
       if (rects.length) {
         // keep ids of existing panels that the suggestion overlaps most, so script/audio survive
