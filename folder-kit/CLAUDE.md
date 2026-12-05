@@ -18,11 +18,13 @@ _belajar-potong\                                        data belajar gaya potong
 ```
 
 ## "buat naskah <Kategori>/<Judul>/<Chapter>"
-Hemat token: baca tiap gambar sekali, jangan baca chapter lama (pakai codex).
-1. Baca `Teks\<Kategori>\<Judul>\_codex.txt` kalau ada (ringkasan + daftar nama).
-2. Baca halaman asli di `Panels\...\<Chapter>\Asli\` kalau ada: dari sini dialog lengkap terbaca, termasuk balon
-   yang tidak ikut terpotong. Lalu lihat panel di `Panels\...\<Chapter>\` untuk tahu panel mana memuat adegan apa.
-   Tanpa halaman asli, tulis dari panelnya saja.
+**Bahasa:** semua naskah dan suara HANYA Bahasa Indonesia, apa pun bahasa komiknya.
+**Hemat token** (token hanya terpakai di tahap ini; suara dan render video sepenuhnya skrip, 0 token):
+1. Baca `Teks\<Kategori>\<Judul>\_codex.txt` kalau ada (ringkasan + daftar nama). Jangan baca chapter lama.
+2. Jalankan `tools\panelflow.cmd lembar "<Kategori>/<Judul>/<Chapter>"`: semua panel digabung jadi lembar
+   bernomor (8 panel per lembar, ~2,6 ribu token per lembar). Baca lembar-lembar itu sekali, berurutan.
+   JANGAN membuka panel satu per satu dan jangan membaca semua halaman `Asli\` (strip panjang = paling boros).
+   Buka satu halaman `Asli\` (atau satu panel) hanya kalau sebuah balon terpotong/tidak terbaca di lembar.
 3. Tulis satu file `Teks\...\<Chapter>\<nama panel>.txt` per panel (mis. panel `07.png` -> `07.txt`):
    narasi Bahasa Indonesia untuk voice-over, 1-3 kalimat, menceritakan aksi dan isi percakapan (bukan menyalin
    teks komik kata per kata). Cerita nyambung antar panel. Dialog yang terpotong dari panel dimasukkan ke panel
@@ -44,15 +46,17 @@ Nama | jenis (tokoh/tempat/benda/kelompok/jurus) | alias, alias | ciri fisik sin
 ```
 
 ## "buat video ..." (jalan di laptop Dicky)
-**Suara:** jangan tanya Dicky soal suara. Tiap judul punya suara sendiri yang dia pilih lewat dropdown
-"Suara narasi" di aplikasi; tersimpan di `tools\suara-judul.json` (`"Kategori/Judul": "<id suara>"`).
-`panelflow.cmd video/audio` otomatis memakai suara judul itu (kalau belum ada: `voiceStudio.voice` di
-config.json). Pakai `--voice <id>` hanya kalau Dicky menyebut suara lain di chat; suara itu lalu jadi
-suara terakhir judul tersebut.
+**Suara:** satu suara saja untuk semua judul: suara Bahasa Indonesia dari
+`Referensi\Suara\Sample Bahasa Indonesia` (id-nya di `voiceStudio.voice` di config.json, dan semua judul di
+`tools\suara-judul.json` memakai id yang sama). Jangan tanya Dicky soal suara dan jangan memakai suara lain,
+kecuali dia sendiri meminta suara lain di chat.
+**Render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai. Jangan membaca gambar/frame
+dan jangan memantau keluaran berulang-ulang; cukup laporkan hasil akhirnya (lokasi, durasi, ukuran).
 Jalankan dari folder ini (Remote Control):
 ```
 tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter
 tools\panelflow.cmd voices                                   daftar suara VoiceStudio
+tools\panelflow.cmd lembar "Manhwa/Judul/Chapter 1"          lembar panel bernomor untuk menulis naskah
 tools\panelflow.cmd video "Manhwa/Judul/Chapter 1"           1 chapter
 tools\panelflow.cmd video "Manhwa/Judul/Chapter 1" "Manhwa/Judul/Chapter 2"   gabung
 tools\panelflow.cmd video "Manhwa/Judul" --from 1 --to 10    gabung chapter ke-1 s/d ke-10
