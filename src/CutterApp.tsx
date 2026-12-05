@@ -9,7 +9,7 @@ import { ManualPanelSelector } from './components/ManualPanelSelector';
 import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing';
 import { stripLayout, cropStrip, boxesPerPage, type StripLayout } from './services/stitch';
 import { desktop } from './services/desktop';
-import { recordPageCuts, suggestionWasFixed, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
+import { recordPageCuts, suggestionWasFixed, correctionReport, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
 import { LibraryView } from './components/LibraryView';
 import { VideoJob } from './components/VideoJob';
@@ -286,9 +286,22 @@ export default function CutterApp() {
       if (n && sum.pages >= 3 && (corrected || Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10))) {
         setBusy('Belajar gaya potong...');
         const prof = await trainCutStyle();
-        toast.success(corrected
-          ? `Koreksi Gaya Saya dicatat & dipelajari: kemiripan ${Math.round(prof.score * 100)}%`
-          : `Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
+        if (corrected) {
+          // honest numbers: how much of the guess he kept, and how the new guess does on the same pages
+          const guessed = pending.rects.filter((r) => pending.suggestions[r.pageIndex]);
+          const before = correctionReport(guessed.map((r) => ({ suggestion: pending.suggestions[r.pageIndex].rects, final: r.rects })));
+          setBusy('Menguji tebakan baru...');
+          const after = correctionReport(await Promise.all(guessed.map(async (r) => ({
+            suggestion: await suggestCutsLocal(pages[r.pageIndex], meta.kategori).catch(() => []), final: r.rects,
+          }))));
+          const pct = (v: number | null) => (v == null ? '–' : `${Math.round(v * 100)}%`);
+          toast.success(`Koreksi Gaya Saya dicatat: tebakan tadi cocok ${pct(before.accuracy)}`, {
+            description: `Kamu menghapus ${before.removed}, menambah ${before.added}, menggeser ${before.adjusted} kotak. `
+              + `Setelah belajar, tebakan untuk halaman yang sama cocok ${pct(after.accuracy)}`
+              + (after.removed < before.removed ? ` (${before.removed - after.removed} kotak yang kamu hapus tidak ditebak lagi).` : '.'),
+            duration: 20000,
+          });
+        } else toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
       }
       const savedTitle = saveTitleDir;
       toast.success(`${res.written} panel tersimpan`, {
@@ -316,7 +329,7 @@ export default function CutterApp() {
     setBusy('Belajar gaya potong...');
     try {
       const prof = await trainCutStyle((m) => setBusy(m));
-      toast.success(`Kemiripan dengan potonganmu: ${Math.round(prof.score * 100)}% (sebelum belajar ${Math.round(prof.baselineScore * 100)}%)`);
+      toast.success(`Kemiripan dengan potonganmu: ${Math.round(prof.score * 100)}% (sebelum belajar ${Math.round(prof.baselineScore * 100)}%)`, prof.rejectStats ? { description: `${prof.rejectStats.learned} dari ${prof.rejectStats.deletions} kotak yang pernah kamu hapus sekarang dikenali dan tidak ditebak lagi.` } : undefined);
       await refresh();
     } catch (e: any) { toast.error(e?.message || String(e)); } finally { setBusy(null); }
   };

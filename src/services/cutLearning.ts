@@ -60,6 +60,10 @@ export interface StyleProfile {
   score: number;         // learned cutter vs Dicky's cuts (0..1)
   params: Record<string, CutParams>; // by category, '*' = all
   scores: Record<string, { pages: number; score: number; baseline: number }>;
+  /** boxes Dicky deletes from Gaya Saya guesses (logo, lone speech balloon, credit banner, empty strip ...) */
+  reject?: RejectModel;
+  /** leave-one-page-out: of the boxes he deleted, how many the filter now removes by itself */
+  rejectStats?: { deletions: number; learned: number; keptWronglyDropped: number };
   /** one entry per training run, oldest first: shows the cutter improving over time */
   history?: { trainedAt: string; pages: number; score: number; baseline: number; suggestionAccuracy: number | null }[];
 }
@@ -378,7 +382,7 @@ function readingDirectionOf(recs: CutRecord[]): CutParams['readingDirection'] {
 
 const median = (xs: number[]) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-interface PreparedPage { rec: CutRecord; integrals: Map<string, Integral> }
+interface PreparedPage { rec: CutRecord; integrals: Map<string, Integral>; examples: RejectExample[] }
 
 async function preparePage(rec: CutRecord): Promise<PreparedPage | null> {
   const url = await pageImageFor(rec);
@@ -386,7 +390,115 @@ async function preparePage(rec: CutRecord): Promise<PreparedPage | null> {
   const r = await rasterize(url);
   const integrals = new Map<string, Integral>();
   for (const bg of GRID.bgLight) for (const dk of GRID.darkGutters) integrals.set(`${bg}:${dk}`, inkIntegral(r, bg, dk));
-  return { rec, integrals };
+  return { rec, integrals, examples: rejectExamplesOf(rec, r) };
+}
+
+// ---------------------------------------------------------------------------
+// "Dicky deletes this": learned from the Gaya Saya boxes he removed before saving
+// ---------------------------------------------------------------------------
+export interface RejectExample { f: number[]; h: string; del: 0 | 1 }
+export interface RejectModel { examples: RejectExample[]; scale: number[]; deletions: number }
+
+/** What a box looks like: size, shape, brightness, colour, ink, plain background, edges. */
+function boxFeatures(r: Raster, b: Box): number[] | null {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
+  const y0 = Math.max(0, Math.floor(b.y * r.H)), y1 = Math.min(r.H, Math.ceil((b.y + b.h) * r.H));
+  if (x1 - x0 < 3 || y1 - y0 < 3) return null;
+  const step = Math.max(1, Math.floor(Math.sqrt(((x1 - x0) * (y1 - y0)) / 6000)));
+  let n = 0, sl = 0, sl2 = 0, ss = 0, ink = 0, white = 0, black = 0, edge = 0;
+  for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) {
+    const p = y * r.W + x, l = r.lum[p];
+    n++; sl += l; sl2 += l * l; ss += r.sat[p];
+    if (l < 90) ink++;
+    if (l > 225) white++;
+    if (l < 25) black++;
+    if (x + 1 < x1 && Math.abs(l - r.lum[p + 1]) > 45) edge++;
+  }
+  const mean = sl / n, std = Math.sqrt(Math.max(0, sl2 / n - mean * mean));
+  const hw = (y1 - y0) / r.W; // height in page widths
+  return [b.w, Math.min(hw, 3), Math.log((x1 - x0) / (y1 - y0)), mean / 255, std / 128, ss / n / 255, ink / n, white / n, black / n, edge / n];
+}
+
+/** 64-bit difference hash of the box: the same logo / credit banner gives (almost) the same hash in every chapter. */
+function boxHash(r: Raster, box: Box): string {
+  const b = trimToContent(r, box);
+  const x0 = b.x * r.W, y0 = b.y * r.H, cw = (b.w * r.W) / 9, ch = (b.h * r.H) / 8;
+  const g: number[] = [];
+  for (let j = 0; j < 8; j++) for (let i = 0; i < 9; i++) {
+    let s = 0, n = 0;
+    for (let y = Math.floor(y0 + j * ch); y < Math.max(Math.floor(y0 + j * ch) + 1, Math.floor(y0 + (j + 1) * ch)); y++)
+      for (let x = Math.floor(x0 + i * cw); x < Math.max(Math.floor(x0 + i * cw) + 1, Math.floor(x0 + (i + 1) * cw)); x++) {
+        if (x < 0 || y < 0 || x >= r.W || y >= r.H) continue;
+        s += r.lum[y * r.W + x]; n++;
+      }
+    g.push(n ? s / n : 255);
+  }
+  let bits = '';
+  for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) bits += g[j * 9 + i] > g[j * 9 + i + 1] ? '1' : '0';
+  let hex = '';
+  for (let i = 0; i < 64; i += 4) hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
+  return hex;
+}
+/** Shrink a box to its content (drop the plain margin around it), so a banner hashes the same however loosely it was boxed. */
+function trimToContent(r: Raster, b: Box): Box {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
+  const y0 = Math.max(0, Math.floor(b.y * r.H)), y1 = Math.min(r.H, Math.ceil((b.y + b.h) * r.H));
+  if (x1 - x0 < 4 || y1 - y0 < 4) return b;
+  const border: number[] = [];
+  for (let x = x0; x < x1; x++) border.push(r.lum[y0 * r.W + x], r.lum[(y1 - 1) * r.W + x]);
+  for (let y = y0; y < y1; y++) border.push(r.lum[y * r.W + x0], r.lum[y * r.W + x1 - 1]);
+  const bg = median(border);
+  let ax = x1, ay = y1, bx = x0 - 1, by = y0 - 1;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    if (Math.abs(r.lum[y * r.W + x] - bg) > 30) { if (x < ax) ax = x; if (x > bx) bx = x; if (y < ay) ay = y; if (y > by) by = y; }
+  }
+  if (bx - ax < 4 || by - ay < 4) return b;
+  return { x: ax / r.W, y: ay / r.H, w: (bx - ax + 1) / r.W, h: (by - ay + 1) / r.H, order: b.order };
+}
+const hamming = (a: string, b: string) => { let d = 0; for (let i = 0; i < a.length; i++) { let v = parseInt(a[i], 16) ^ parseInt(b[i], 16); while (v) { d += v & 1; v >>= 1; } } return d; };
+
+/** Guessed boxes he removed = "delete" examples; every box he kept or drew = "keep" examples. */
+function rejectExamplesOf(rec: CutRecord, r: Raster): RejectExample[] {
+  const out: RejectExample[] = [];
+  const add = (b: Box, del: 0 | 1) => { const f = boxFeatures(r, b); if (f) out.push({ f, h: boxHash(r, b), del }); };
+  if (rec.suggestion?.boxes.length) {
+    const kept = new Set(matchBoxes(rec.suggestion.boxes, rec.boxes, 0.3).map((m) => m.p));
+    rec.suggestion.boxes.forEach((b, i) => { if (!kept.has(i)) add(b, 1); });
+  }
+  for (const b of rec.boxes) add(b, 0);
+  return out;
+}
+
+function buildRejectModel(examples: RejectExample[]): RejectModel | undefined {
+  const dels = examples.filter((e) => e.del), keeps = examples.filter((e) => !e.del);
+  if (!dels.length) return undefined;
+  const ex = [...dels.slice(-400), ...keeps.slice(-800)];
+  const dims = ex[0].f.length;
+  const scale = Array.from({ length: dims }, (_, d) => {
+    const v = ex.map((e) => e.f[d]); const m = v.reduce((a, b) => a + b, 0) / v.length;
+    return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length) || 1;
+  });
+  return { examples: ex, scale, deletions: dels.length };
+}
+
+/** Would Dicky delete this guessed box? Same picture as a box he deleted, or most look-alike boxes were deleted. */
+function rejects(model: RejectModel, f: number[], h: string): boolean {
+  let bestDel = 99, bestKeep = 99;
+  for (const e of model.examples) { const d = hamming(h, e.h); if (e.del) bestDel = Math.min(bestDel, d); else bestKeep = Math.min(bestKeep, d); }
+  const texture = h.split('').reduce((n, c) => n + (parseInt(c, 16).toString(2).match(/1/g)?.length || 0), 0);
+  if (texture >= 8 && texture <= 56 && bestDel <= 8 && bestDel < bestKeep) return true; // plain areas all hash alike
+  if (model.deletions < 3) return false;
+  const near = model.examples
+    .map((e) => ({ e, d: Math.sqrt(e.f.reduce((s, v, i) => s + ((v - f[i]) / model.scale[i]) ** 2, 0)) }))
+    .sort((a, b) => a.d - b.d).slice(0, 7);
+  let wd = 0, wt = 0;
+  for (const { e, d } of near) { const w = 1 / (d + 0.05); wt += w; if (e.del) wd += w; }
+  return wt > 0 && wd / wt > 0.6 && near.filter((x) => x.e.del).length >= 3;
+}
+
+function filterRejected(model: RejectModel | undefined, r: Raster, boxes: Box[]): Box[] {
+  if (!model) return boxes;
+  return boxes.filter((b) => { const f = boxFeatures(r, b); return !f || !rejects(model, f, boxHash(r, b)); });
 }
 
 function trainGroup(pages: PreparedPage[]) {
@@ -427,7 +539,8 @@ function trainGroup(pages: PreparedPage[]) {
 }
 
 export async function trainCutStyle(onProgress?: (msg: string, frac: number) => void): Promise<StyleProfile> {
-  const all = latestPerPage(await listCutRecords()).filter((r) => r.mode !== 'single');
+  const records = await listCutRecords();
+  const all = latestPerPage(records).filter((r) => r.mode !== 'single');
   if (!all.length) throw new Error('Belum ada data potongan. Potong beberapa halaman secara manual dulu.');
   const sample = all.slice(-120); // newest pages reflect the current style best
   const prepared: PreparedPage[] = [];
@@ -456,6 +569,30 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   }
   profile.score = profile.scores['*'].score;
   profile.baselineScore = profile.scores['*'].baseline;
+  // learn what he deletes; judge it fairly: leave each page out, learn from the others, test on that page
+  // a deletion stays a lesson even when the page was cut again later (the newer record then has nothing to delete)
+  const inSample = new Set(prepared.map((p) => p.rec));
+  const older = records.filter((r) => !inSample.has(r) && r.editStats && r.editStats.removed > 0 && r.suggestion?.boxes.length).slice(-150);
+  for (let i = 0; i < older.length; i++) {
+    onProgress?.(`Membaca hapusan lama ${i + 1}/${older.length}`, 0.95);
+    const url = await pageImageFor(older[i]);
+    if (!url) continue;
+    const ex = rejectExamplesOf(older[i], await rasterize(url)).filter((e) => e.del);
+    if (ex.length) prepared.push({ rec: older[i], integrals: new Map(), examples: ex });
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  profile.reject = buildRejectModel(prepared.flatMap((p) => p.examples));
+  if (profile.reject) {
+    let hit = 0, tot = 0, wrong = 0;
+    for (const pg of prepared) {
+      const dels = pg.examples.filter((e) => e.del);
+      if (!dels.length) continue;
+      const others = buildRejectModel(prepared.filter((q) => q !== pg).flatMap((q) => q.examples));
+      for (const e of dels) { tot++; if (others && rejects(others, e.f, e.h)) hit++; }
+    }
+    for (const pg of prepared.slice(-30)) for (const e of pg.examples) if (!e.del && rejects(profile.reject, e.f, e.h)) wrong++;
+    profile.rejectStats = { deletions: tot, learned: hit, keptWronglyDropped: wrong };
+  }
   const previous = await getStyleProfile();
   const summary = await datasetSummary();
   profile.history = [...(previous?.history || []), {
@@ -470,7 +607,26 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
 export async function suggestCutsLocal(pageUrl: string, category?: string): Promise<Rect1000[]> {
   const profile = await getStyleProfile();
   const params = (category && profile?.params[category]) || profile?.params['*'] || DEFAULT_PARAMS;
-  return (await autoCutPage(pageUrl, params)).map(toRect1000);
+  const r = await rasterize(pageUrl);
+  const boxes = cutWithIntegral(inkIntegral(r, params.bgLight, params.darkGutters), params);
+  return filterRejected(profile?.reject, r, boxes).map(toRect1000);
+}
+
+/**
+ * Honest report of one save: how much of the Gaya Saya guess survived (pooled over all pages,
+ * so 9 deleted boxes in a 65-panel chapter really lower the number).
+ */
+export function correctionReport(pages: { suggestion: Rect1000[] | null; final: Rect1000[] }[]) {
+  let kept = 0, adjusted = 0, added = 0, removed = 0, iouSum = 0, denom = 0;
+  for (const p of pages) {
+    if (!p.suggestion) continue;
+    const s = p.suggestion.map(toBox), f = p.final.map(toBox);
+    const m = matchBoxes(s, f, 0.3);
+    const st = editStats(s, f);
+    kept += st.kept; adjusted += st.adjusted; added += st.added; removed += st.removed;
+    iouSum += m.reduce((a, x) => a + x.iou, 0); denom += Math.max(s.length, f.length);
+  }
+  return { kept, adjusted, added, removed, accuracy: denom ? iouSum / denom : null };
 }
 
 /** Recent pages of the same category with their page image, for few-shot prompting. */
@@ -492,9 +648,13 @@ export async function datasetSummary() {
   const pages = latestPerPage(recs);
   // last 30 pages that started from a suggestion: how close the suggestion was to the final cut
   const corrected = recs.filter((r) => r.suggestion && r.editStats).slice(-30);
-  const acceptance = corrected.length
-    ? corrected.reduce((s, r) => s + pageScore(r.suggestion!.boxes, r.boxes), 0) / corrected.length
-    : null;
+  // pooled over boxes (not averaged per page): pages without changes must not hide the deleted boxes
+  let iouSum = 0, denom = 0;
+  for (const r of corrected) {
+    iouSum += matchBoxes(r.suggestion!.boxes, r.boxes).reduce((a, x) => a + x.iou, 0);
+    denom += Math.max(r.suggestion!.boxes.length, r.boxes.length);
+  }
+  const acceptance = denom ? iouSum / denom : null;
   const byCategory: Record<string, number> = {};
   for (const p of pages) byCategory[p.category || 'Unknown'] = (byCategory[p.category || 'Unknown'] || 0) + 1;
   // Gaya Saya / AI guesses Dicky fixed, and how many of them the last training already used
