@@ -30,7 +30,7 @@ function followMoves(root) {
   const titles = panelTitles(root);
   const inPanels = (k, j) => fs.existsSync(path.join(root, 'Panels', k, j));
   const renames = new Map(); // "Kat/Judul" old -> new
-  for (const tree of ['Teks', 'Audio']) {
+  for (const tree of ['Teks', 'Audio', 'Video']) {
     const base = path.join(root, tree);
     for (const k of dirs(base)) {
       for (const j of dirs(path.join(base, k))) {
@@ -67,4 +67,42 @@ function followMoves(root) {
   return moved;
 }
 
-module.exports = { followMoves };
+/**
+ * Older videos were written loose in Video\ as "<Judul> <Chapter>.mp4" (or "<Judul> <ChA>-<ChB>.mp4" when
+ * merged). Put each one in Video\<Kategori>\<Judul>\<Chapter>\ when exactly one Panels chapter (or title)
+ * matches its name. Never overwrites; unknown names stay where they are.
+ */
+function organizeVideos(root) {
+  const vdir = path.join(root, 'Video');
+  let loose = [];
+  try { loose = fs.readdirSync(vdir, { withFileTypes: true }).filter((e) => e.isFile() && /\.(mp4|mkv|mov|webm)$/i.test(e.name)).map((e) => e.name); } catch { return []; }
+  if (!loose.length) return [];
+  const safe = (s) => s.replace(/[<>:"/\\|?*]+/g, '_');
+  const base = path.join(root, 'Panels');
+  const chapters = new Map(), titleList = [];
+  for (const k of dirs(base)) for (const j of dirs(path.join(base, k))) {
+    titleList.push({ k, j });
+    for (const c of dirs(path.join(base, k, j))) {
+      const key = lc(safe(`${j} ${c}`));
+      chapters.set(key, chapters.has(key) ? null : [k, j, c]); // null = ambiguous
+    }
+  }
+  const moved = [];
+  for (const f of loose) {
+    const stem = lc(f.replace(/\.[^.]+$/, ''));
+    let dest = chapters.get(stem) || null;
+    if (!dest) {
+      // merged: "<Judul> <ChA>-<ChB>"
+      const t = titleList.filter(({ j }) => stem.startsWith(lc(safe(j)) + ' ') && stem.includes('-'));
+      if (t.length === 1) dest = [t[0].k, t[0].j, f.replace(/\.[^.]+$/, '').slice(safe(t[0].j).length + 1)];
+    }
+    if (!dest) continue;
+    const to = path.join(vdir, ...dest.map(safe), f);
+    if (fs.existsSync(to)) continue;
+    try { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(path.join(vdir, f), to); moved.push(`Video/${f} -> ${path.relative(vdir, to)}`); }
+    catch { /* in use (playing): try again next time */ }
+  }
+  return moved;
+}
+
+module.exports = { followMoves, organizeVideos };

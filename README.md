@@ -69,7 +69,7 @@ Documents\PanelFlow\
                                  _metadata.txt             judul, caption, hashtag
   Audio\Manga\<Judul>\<Chapter>\001.wav, ...             suara narasi per panel
   Pages\Manga\<Judul>\<Chapter>\page-001.png, ...        halaman komik asli
-  Videos\                                                hasil ekspor video
+  Video\<Kategori>\<Judul>\<Chapter>\                 hasil video
   cut-dataset\                                           data belajar gaya potong
   project\project.json                                   indeks (urutan, pengaturan)
 ```

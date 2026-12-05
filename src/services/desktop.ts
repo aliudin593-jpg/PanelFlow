@@ -57,7 +57,7 @@ export interface DesktopApi {
   scriptGet(dir: string, opts?: { thumbs?: boolean }): Promise<{ dir: string; label: string; items: { name: string; thumb: string | null; text: string }[] }>;
   scriptSave(q: { dir: string; texts: Record<string, string> }): Promise<number>;
   renderRun(q: { chapters: string[]; merge: boolean; outName?: string }): Promise<{ id: number; chapters: string[] }>;
-  videosList(): Promise<{ name: string; path: string; size: number; mtime: number }[]>;
+  videosList(): Promise<{ name: string; path: string; folder?: string; size: number; mtime: number }[]>;
   videoPlay(p: string): Promise<string>;
   videoReveal(p: string): Promise<boolean>;
   videoTrash(p: string): Promise<boolean>;

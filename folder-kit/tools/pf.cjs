@@ -15,7 +15,7 @@
 //   Teks/<Kategori>/<Judul>/<Chapter>/01.txt ...     narration per panel (same base name as the panel)
 //   Teks/<Kategori>/<Judul>/_codex.txt               story memory for the title
 //   Audio/<Kategori>/<Judul>/<Chapter>/01.wav ...    narration audio
-//   Video/                                           finished videos
+//   Video/<Kategori>/<Judul>/<Chapter>/<Judul Chapter>.mp4    finished videos
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -177,7 +177,10 @@ async function makeVideo(args, cfg) {
   const first = nameOf(rels[0]), last = nameOf(rels[rels.length - 1]);
   const outName = (args.out || (merged ? `${first[1] || first[0]} ${first[first.length - 1]}-${last[last.length - 1]}` : first.slice(1).join(' ') || first[0]))
     .replace(/[<>:"/\\|?*]+/g, '_');
-  const outDir = path.join(ROOT, DIRS.video);
+  // tidy: Video\<Kategori>\<Judul>\<Chapter>\file.mp4 (merged chapters: folder "Chapter 1-Chapter 10")
+  const safe = (s) => s.replace(/[<>:"/\\|?*]+/g, '_');
+  const chapterFolder = merged ? `${first[first.length - 1]}-${last[last.length - 1]}` : first[first.length - 1];
+  const outDir = first.length >= 3 ? path.join(ROOT, DIRS.video, safe(first[0]), safe(first[1]), safe(chapterFolder)) : path.join(ROOT, DIRS.video);
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, `${outName}.mp4`);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'panelflow-'));

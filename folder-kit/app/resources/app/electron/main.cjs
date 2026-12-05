@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const cutDataset = require('./lib/cutDataset.cjs');
 const folderLearn = require('./lib/folderLearn.cjs');
 const suwayomi = require('./lib/suwayomiImport.cjs');
-const { followMoves } = require('./lib/followMoves.cjs');
+const { followMoves, organizeVideos } = require('./lib/followMoves.cjs');
 
 const isDev = !app.isPackaged && !!process.env.VITE_DEV_SERVER_URL;
 const IMG = /\.(png|jpe?g|webp)$/i;
@@ -128,7 +128,7 @@ const broadcast = (ch, data) => { for (const w of BrowserWindow.getAllWindows())
 /** Import a few chapters at a time so the window stays responsive; keeps going until nothing is left. */
 async function suwayomiRun(force) {
   // titles moved/renamed in Explorer: Teks, Audio and the title voice follow Panels
-  try { const m = followMoves(root()); if (m.length) console.log('[PanelFlow] ikut dipindah:', m.join(', ')); } catch { /* ignore */ }
+  try { const m = [...followMoves(root()), ...organizeVideos(root())]; if (m.length) console.log('[PanelFlow] ikut dipindah:', m.join(', ')); } catch { /* ignore */ }
   const cfg = suwaCfg();
   if (suwaBusy || !cfg.dir || (!cfg.enabled && !force)) return suwaLast;
   suwaBusy = true;
@@ -185,8 +185,8 @@ function registerIpc() {
     const count = (dir, re) => { try { return fs.readdirSync(dir).filter((f) => re.test(f) && (!/\.txt$/i.test(f) || fs.statSync(path.join(dir, f)).size > 2)).length; } catch { return 0; } };
     const texts = count(path.join(root(), 'Teks', ...parts), /^[^_].*\.txt$/i);
     const audio = count(path.join(root(), 'Audio', ...parts), /\.(wav|mp3)$/i);
-    const vid = path.join(root(), 'Video', videoNameFor(parts) + '.mp4');
-    return { texts, audio, video: fs.existsSync(vid) ? vid : null, scriptDone: panels > 0 && texts >= panels };
+    const vid = [path.join(root(), 'Video', ...parts, videoNameFor(parts) + '.mp4'), path.join(root(), 'Video', videoNameFor(parts) + '.mp4')].find((f) => fs.existsSync(f));
+    return { texts, audio, video: vid || null, scriptDone: panels > 0 && texts >= panels };
   };
   const folderInfo = (dir, name) => {
     const full = path.join(dir, name);
@@ -272,10 +272,10 @@ function registerIpc() {
       if (rel.length !== destRel.length + 1) { skipped.push(`${name}: ${rel.length === 2 ? 'judul hanya bisa dipindah ke kategori' : rel.length === 3 ? 'chapter hanya bisa dipindah ke judul' : 'kategori tidak bisa dipindah'}`); continue; }
       const newRel = [...destRel, name];
       if (newRel.join('/').toLowerCase() === rel.join('/').toLowerCase()) continue;
-      const taken = ['Panels', 'Teks', 'Audio'].some((t) => fs.existsSync(path.join(root(), t, ...newRel)) && fs.existsSync(path.join(root(), t, ...rel)));
+      const taken = ['Panels', 'Teks', 'Audio', 'Video'].some((t) => fs.existsSync(path.join(root(), t, ...newRel)) && fs.existsSync(path.join(root(), t, ...rel)));
       if (taken) { skipped.push(`${name}: sudah ada "${name}" di ${destRel.join(' / ')}`); continue; }
       try {
-        for (const t of ['Panels', 'Teks', 'Audio']) {
+        for (const t of ['Panels', 'Teks', 'Audio', 'Video']) {
           const from = path.join(root(), t, ...rel), dst = path.join(root(), t, ...newRel);
           if (!fs.existsSync(from)) continue;
           fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -557,9 +557,20 @@ function registerIpc() {
   const insideVideo = (p) => { const r = path.resolve(p); if (!r.toLowerCase().startsWith(path.resolve(videoDir()).toLowerCase() + path.sep)) throw new Error('Di luar folder Video'); return r; };
   ipcMain.handle('videos:list', () => {
     const d = videoDir();
-    let files = [];
-    try { files = fs.readdirSync(d).filter((f) => /\.(mp4|mkv|mov|webm)$/i.test(f)); } catch { /* none yet */ }
-    return files.map((f) => { const st = fs.statSync(path.join(d, f)); return { name: f, path: path.join(d, f), size: st.size, mtime: st.mtimeMs }; }).sort((a, b) => b.mtime - a.mtime);
+    // Video\<Kategori>\<Judul>\<Chapter>\file.mp4 (and older videos loose in Video\)
+    const files = [];
+    const walk = (dir, depth) => {
+      let ents = [];
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const en of ents) {
+        if (en.name.startsWith('.')) continue;
+        const f = path.join(dir, en.name);
+        if (en.isDirectory()) { if (depth < 4) walk(f, depth + 1); }
+        else if (/\.(mp4|mkv|mov|webm)$/i.test(en.name)) files.push(f);
+      }
+    };
+    walk(d, 0);
+    return files.map((f) => { const st = fs.statSync(f); return { name: path.basename(f), path: f, folder: path.relative(d, path.dirname(f)), size: st.size, mtime: st.mtimeMs }; }).sort((a, b) => b.mtime - a.mtime);
   });
   ipcMain.handle('videos:play', (_e, p) => shell.openPath(insideVideo(p)));
   ipcMain.handle('videos:reveal', (_e, p) => { shell.showItemInFolder(insideVideo(p)); return true; });

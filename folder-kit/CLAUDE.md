@@ -15,7 +15,7 @@ Panels\<Kategori>\<Judul>\<Chapter>\Asli\page-01.png ...       halaman asli panj
 Teks\<Kategori>\<Judul>\<Chapter>\01.txt ...            narasi per panel, nama sama dengan panelnya
 Teks\<Kategori>\<Judul>\_codex.txt                      ingatan cerita per judul (nama tokoh dll.)
 Audio\<Kategori>\<Judul>\<Chapter>\01.wav ...           suara dari VoiceStudio (dibuat skrip)
-Video\                                                  hasil video
+Video\<Kategori>\<Judul>\<Chapter>\<Judul Chapter>.mp4    hasil video (ikut pindah bila judul dipindah)
 Musik\                                                  (opsional) musik latar, file pertama dipakai
 tools\                                                  skrip + config.json (suara, resolusi, subtitle)
 _belajar-potong\                                        data belajar gaya potong (dipakai aplikasi)
