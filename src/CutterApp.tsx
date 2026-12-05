@@ -487,6 +487,14 @@ export default function CutterApp() {
               <div className="rounded-xl bg-foreground/5 p-2"><div className="text-[10px] text-foreground/40">Halaman</div><div className="text-lg font-bold">{summary?.pages ?? 0}</div></div>
               <div className="rounded-xl bg-foreground/5 p-2"><div className="text-[10px] text-foreground/40">Saran tepat</div><div className="text-lg font-bold">{summary?.suggestionAccuracy == null ? '–' : `${Math.round(summary.suggestionAccuracy * 100)}%`}</div></div>
             </div>
+            {summary && <div className="text-xs text-foreground/60 space-y-1">
+              <div>Dipelajari dari <b className="text-foreground">{summary.learnedCorrections}</b> koreksi Gaya Saya
+                {summary.corrections > summary.learnedCorrections && <span className="text-amber-400"> · {summary.corrections - summary.learnedCorrections} menunggu dilatih</span>}</div>
+              <div>Terakhir dilatih: <b className="text-foreground">{summary.trainedAt ? new Date(summary.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : 'belum pernah'}</b></div>
+              {summary.accuracyHistory.length > 1 && <div title="Saran tepat dari waktu ke waktu (kiri = lama, kanan = baru)" className="flex items-end gap-0.5 h-8 pt-1">
+                {summary.accuracyHistory.map((v, i) => <div key={i} className="flex-1 bg-emerald-500/70 rounded-sm" style={{ height: `${Math.max(6, v * 100)}%` }} />)}
+              </div>}
+            </div>}
             <Button size="sm" variant="outline" className="w-full" disabled={!!busy || !summary?.pages} onClick={train}>Latih sekarang</Button>
             <Button size="sm" variant="outline" className="w-full" disabled={!!busy} onClick={learnFolder} title="Folder berisi halaman asli + panel yang sudah kamu potong">Belajar dari folder...</Button>
           </div>

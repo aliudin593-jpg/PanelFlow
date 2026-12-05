@@ -497,5 +497,13 @@ export async function datasetSummary() {
     : null;
   const byCategory: Record<string, number> = {};
   for (const p of pages) byCategory[p.category || 'Unknown'] = (byCategory[p.category || 'Unknown'] || 0) + 1;
-  return { records: recs.length, pages: pages.length, panels: pages.reduce((s, p) => s + p.boxes.length, 0), byCategory, suggestionAccuracy: acceptance };
+  // Gaya Saya / AI guesses Dicky fixed, and how many of them the last training already used
+  const profile = await getStyleProfile().catch(() => null);
+  const fixes = recs.filter((r) => r.editStats && r.editStats.adjusted + r.editStats.added + r.editStats.removed > 0);
+  const learnedFixes = profile ? fixes.filter((r) => r.createdAt <= profile.trainedAt).length : 0;
+  return {
+    records: recs.length, pages: pages.length, panels: pages.reduce((s, p) => s + p.boxes.length, 0), byCategory, suggestionAccuracy: acceptance,
+    corrections: fixes.length, learnedCorrections: learnedFixes, trainedAt: profile?.trainedAt || null,
+    accuracyHistory: (profile?.history || []).map((h) => h.suggestionAccuracy).filter((v): v is number => v != null).slice(-20),
+  };
 }
