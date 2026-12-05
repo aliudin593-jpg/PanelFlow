@@ -22,7 +22,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const voiceStudio = require('./lib/voiceStudio.cjs');
 const { renderVideo, concatParts } = require('./lib/videoRender.cjs');
-const { composeFrame, composeSubtitle, composeTitleCard } = require('./lib/compose.cjs');
+const { composeFrame, composeSubtitle, composeTitleCard, findFont } = require('./lib/compose.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const DIRS = { panels: 'Panels', pages: 'Halaman', text: 'Teks', audio: 'Audio', video: 'Video' };
@@ -235,6 +235,40 @@ async function makeVideo(args, cfg) {
   }
 }
 
+// ---------------------------------------------------------------- lembar panel (hemat token)
+/**
+ * Contact sheets for writing the narration: every panel of a chapter, numbered, 8 per sheet
+ * (4 x 2, 1600 x 1200). Reading these costs ~2.6k tokens per 8 panels, far less than reading
+ * every panel or the long original pages one by one. Written to %TEMP%\panelflow-lembar\...
+ */
+async function makeSheets(rel, cfg) {
+  const { spawnSync } = require('node:child_process');
+  const items = chapterItems(rel);
+  const ff = ffmpegPath(cfg);
+  const out = path.join(os.tmpdir(), 'panelflow-lembar', relParts(rel).join(' - ').replace(/[<>:"/\\|?*]+/g, '_'));
+  fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out, { recursive: true });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-sheet-'));
+  const font = findFont(cfg.font);
+  if (font) fs.copyFileSync(font, path.join(work, 'font.ttf'));
+  try {
+    items.forEach((it, i) => {
+      const label = font ? `,drawtext=fontfile=font.ttf:text='${it.name}':x=8:y=8:fontsize=40:fontcolor=white:box=1:boxcolor=red@0.85:boxborderw=6` : '';
+      const r = spawnSync(ff, ['-y', '-hide_banner', '-loglevel', 'error', '-i', it.image, '-vf',
+        `scale=400:600:force_original_aspect_ratio=decrease,pad=400:600:(ow-iw)/2:(oh-ih)/2:color=white${label}`,
+        '-frames:v', '1', `t${String(i).padStart(4, '0')}.png`], { cwd: work, windowsHide: true });
+      if (r.status !== 0) throw new Error(`Gagal membuat lembar untuk ${it.name}: ${String(r.stderr).slice(0, 300)}`);
+    });
+    const r = spawnSync(ff, ['-y', '-hide_banner', '-loglevel', 'error', '-framerate', '1', '-i', 't%04d.png',
+      '-vf', 'tile=4x2:padding=8:margin=8:color=0x222222', path.join(out, 'lembar-%02d.png')], { cwd: work, windowsHide: true });
+    if (r.status !== 0) throw new Error('Gagal menggabungkan lembar: ' + String(r.stderr).slice(0, 300));
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+  const sheets = list(out, /\.png$/i);
+  console.log(`${items.length} panel -> ${sheets.length} lembar (8 panel per lembar, nomor merah = nama panel):`);
+  for (const f of sheets) console.log('  ' + path.join(out, f));
+  console.log(`Perkiraan token membaca semua lembar: ~${Math.round(sheets.length * 2.6)} ribu.`);
+  return sheets.map((f) => path.join(out, f));
+}
+
 // ---------------------------------------------------------------- main
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
@@ -251,6 +285,7 @@ async function main() {
       return;
     }
     case 'audio': for (const r of args._) await makeAudio(r, cfg); return;
+    case 'lembar': for (const r of args._) await makeSheets(r, cfg); return;
     case 'video': await makeVideo(args, cfg); return;
     default:
       console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 12).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
@@ -261,4 +296,4 @@ if (require.main === module) {
   main().catch((e) => { console.error('GAGAL:', e.message); process.exit(1); });
 }
 
-module.exports = { chapterItems, makeAudio, makeVideo, status, wavDuration, ROOT };
+module.exports = { makeSheets, chapterItems, makeAudio, makeVideo, status, wavDuration, ROOT };
