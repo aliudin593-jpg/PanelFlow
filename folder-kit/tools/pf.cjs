@@ -23,7 +23,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const voiceStudio = require('./lib/voiceStudio.cjs');
 const { renderVideo, concatParts } = require('./lib/videoRender.cjs');
-const { composeFrame, composeSubtitle, composeTitleCard, findFont } = require('./lib/compose.cjs');
+const { composeScroll, composeFrame, composeSubtitle, composeTitleCard, findFont } = require('./lib/compose.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const DIRS = { panels: 'Panels', pages: 'Halaman', text: 'Teks', audio: 'Audio', video: 'Video' };
@@ -199,15 +199,21 @@ async function makeVideo(args, cfg) {
         await composeTitleCard({ ffmpeg, background: items[0].image, out: card, workDir: work, width: W, height: H, title: parts3[parts3.length - 1], subtitle: parts3[parts3.length - 2] || '', font: cfg.font });
         segs.push({ framePath: card, minDuration: 2 });
       }
+      let normal = 0;
+      const jumpEvery = v.jumpEvery ?? 4;
       for (const it of items) {
         const frame = path.join(work, `f-${parts.length}-${it.name}.png`.replace(/[^\w.\-]+/g, '_'));
-        await composeFrame({ ffmpeg, panel: it.image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
+        // long panel (much taller/wider than the screen): zoom in to fill the screen and slide along it, popping in with a jump
+        const scroll = v.longPanels !== false ? await composeScroll({ ffmpeg, panel: it.image, out: frame, workDir: work, width: W, height: H }) : null;
+        if (!scroll) await composeFrame({ ffmpeg, panel: it.image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
+        normal = scroll ? normal : normal + 1;
+        const jump = !!scroll || (jumpEvery > 0 && normal % jumpEvery === 0); // every Nth normal panel also jumps in, then zooms and slides
         const sub = v.subtitles !== false && it.text
           ? await composeSubtitle({ ffmpeg, out: frame.replace(/\.png$/, '-sub.png'), workDir: work, width: W, height: H, subtitle: it.text, font: cfg.font })
           : null;
         const wav = path.join(abs('audio', rel), it.name + '.wav');
         const hasAudio = it.text && fs.existsSync(wav);
-        segs.push({ framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
+        segs.push({ scroll: scroll ? scroll.kind : null, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
       }
       // render in parts of up to 40 panels, one chapter never shares a part with another
       for (let i = 0; i < segs.length; i += 40) {

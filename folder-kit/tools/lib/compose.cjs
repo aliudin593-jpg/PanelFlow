@@ -127,6 +127,29 @@ async function composeFrame(o) {
 }
 
 /**
+ * Long panel (much taller or much wider than the screen): instead of a thin strip in
+ * the middle, the panel is zoomed in to fill the whole screen across its short side
+ * (tall: full width, wide: full height) and the camera later slides along it.
+ * Returns the still and which way it runs ('tall' | 'wide'), or null for a normal panel.
+ */
+const TALL = 1.5;  // height / width at or above this: tall panel
+const WIDE = 2.4;  // width / height at or above this: wide panel
+function longKind(w, h) {
+  if (h / w >= TALL) return 'tall';
+  if (w / h >= WIDE) return 'wide';
+  return null;
+}
+async function composeScroll(o) {
+  const W = o.width, H = o.height;
+  const { w, h } = await imageSize(o.ffmpeg, o.panel);
+  const kind = longKind(w, h);
+  if (!kind) return null;
+  const [sw, sh] = kind === 'tall' ? [even(W), Math.max(even(H), even((W * h) / w))] : [Math.max(even(W), even((H * w) / h)), even(H)];
+  await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.panel), '-vf', `scale=${sw}:${sh}:flags=lanczos,setsar=1`, '-frames:v', '1', path.resolve(o.out)], o.workDir);
+  return { out: o.out, kind };
+}
+
+/**
  * Subtitle as a separate transparent W x H picture, laid over the video AFTER the
  * camera move, so the text stays still while the picture zooms / pans.
  * Returns null when there is no text (or no drawtext in this ffmpeg).
@@ -170,4 +193,4 @@ async function composeTitleCard(o) {
   return o.out;
 }
 
-module.exports = { composeFrame, composeSubtitle, composeTitleCard, imageSize, wrap, findFont };
+module.exports = { composeScroll, longKind, composeFrame, composeSubtitle, composeTitleCard, imageSize, wrap, findFont };

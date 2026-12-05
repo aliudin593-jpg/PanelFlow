@@ -9,6 +9,39 @@ const TRANSITIONS = ['fade', 'smoothleft', 'smoothup', 'fadeblack', 'smoothright
 /** Slow camera moves on each still (Ken Burns), varied from panel to panel. */
 const MOTIONS = ['zoomin', 'panright', 'zoomout', 'panup', 'zoomin', 'panleft', 'zoomout', 'pandown'];
 
+/** Length of the quick cut used when a panel "jumps in". */
+const JUMP_CUT = 0.12;
+/** Directions the camera slides along a long panel, taken in turn. */
+const SCROLLS = { tall: ['scrolldown', 'scrollup'], wide: ['scrollright', 'scrollleft'] };
+/** Directions for a normal panel that jumps in, then zooms and slides. */
+const JUMP_MOVES = ['panright', 'pandown', 'panleft', 'panup'];
+
+/**
+ * Camera slide along a long still (already zoomed to fill the screen across its short
+ * side, see composeScroll): it holds a moment at the start, glides with an eased speed,
+ * and holds a moment at the end so both ends of the panel can be seen.
+ */
+function scrollFilter(kind, W, H, L) {
+  const hold = Math.min(0.6, L * 0.12);
+  const p = `min(max((t-${hold.toFixed(3)})/${Math.max(0.5, L - 2 * hold).toFixed(3)},0),1)`;
+  const e = `(${p}*${p}*(3-2*${p}))`;
+  const ie = `(1-${e})`;
+  switch (kind) {
+    case 'scrolldown': return `crop=${W}:${H}:x=0:y='(ih-${H})*${e}'`;
+    case 'scrollup': return `crop=${W}:${H}:x=0:y='(ih-${H})*${ie}'`;
+    case 'scrollright': return `crop=${W}:${H}:x='(iw-${W})*${e}':y=0`;
+    case 'scrollleft': return `crop=${W}:${H}:x='(iw-${W})*${ie}':y=0`;
+    default: return null;
+  }
+}
+
+/** "Jump in": the picture appears a little too close and settles quickly (only the W x H view is scaled, so it is cheap). */
+function jumpInFilter(W, H, Z = 0.2, D = 0.5) {
+  const even = (e) => `trunc(${e}/2)*2`;
+  const q = `min(t/${D},1)`;
+  return `scale=w='${even(`${W}*(1+${Z}*pow(1-${q},3))`)}':h=-2:eval=frame,crop=${W}:${H}`;
+}
+
 /** ffmpeg filter for the camera move on a W x H still shown for L seconds. */
 function motionFilter(kind, W, H, L, Z = 0.08) {
   const even = (e) => `trunc(${e}/2)*2`;
@@ -35,17 +68,20 @@ function motionFilter(kind, W, H, L, Z = 0.08) {
  */
 function planTimeline(segments, { transition = 0.5, speed = 1, tail = 0.4 } = {}) {
   const T = segments.length > 1 ? transition : 0;
+  // transition INTO segment i: a "jump" segment pops in almost at once (short cut), the rest cross-fade
+  const edge = (i) => (i <= 0 || i >= segments.length ? 0 : segments[i].jump ? Math.min(JUMP_CUT, T) : T);
   const plan = [];
   let start = 0;
   for (let i = 0; i < segments.length; i++) {
     const s = segments[i];
     const speech = s.audioDuration ? s.audioDuration / speed : 0;
     const base = speech > 0 ? speech + tail : Math.max(1, s.minDuration || 2);
+    const tin = edge(i), tout = edge(i + 1);
     // leave room for the incoming and outgoing transition around the speech
-    const length = base + (i > 0 ? T : 0) + (i < segments.length - 1 ? T : 0) * 0.5 + 0.0001;
-    const audioStart = start + (i > 0 ? T : 0);
-    plan.push({ index: i, start, length, audioStart });
-    start = start + length - T;
+    const length = base + tin + tout * 0.5 + 0.0001;
+    const audioStart = start + tin;
+    plan.push({ index: i, start, length, audioStart, tin });
+    start = start + length - tout;
   }
   const total = plan.length ? plan[plan.length - 1].start + plan[plan.length - 1].length : 0;
   return { plan, total, transition: T };
@@ -115,17 +151,30 @@ function buildFfmpegArgs(job) {
   // video: normalise every still, then chain xfades
   // (frames already carry the blurred full-screen background, so every panel fills 16:9)
   const motionOffset = job.motionOffset || 0;
+  let scrolls = 0, jumps = 0;
   job.segments.forEach((seg, i) => {
-    const fit = `scale=${job.width}:${job.height}:force_original_aspect_ratio=decrease,pad=${job.width}:${job.height}:(ow-iw)/2:(oh-ih)/2:color=0x12131a,setsar=1`;
-    const kind = job.motion === false ? null : seg.motion || MOTIONS[(i + motionOffset) % MOTIONS.length];
-    const move = kind ? motionFilter(kind, job.width, job.height, plan[i].length) : null;
+    const W = job.width, H = job.height, L = plan[i].length;
+    let fit, move;
+    if (seg.scroll) {
+      // long panel: already zoomed to fill the screen, the camera slides along it
+      fit = 'setsar=1';
+      const dirs = SCROLLS[seg.scroll] || SCROLLS.tall;
+      move = scrollFilter(seg.motion || dirs[(scrolls++ + motionOffset) % dirs.length], W, H, L);
+    } else {
+      fit = `scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=0x12131a,setsar=1`;
+      const kind = job.motion === false ? null
+        : seg.jump ? JUMP_MOVES[(jumps++ + motionOffset) % JUMP_MOVES.length]
+        : seg.motion || MOTIONS[(i + motionOffset) % MOTIONS.length];
+      move = kind ? motionFilter(kind, W, H, L, seg.jump ? 0.16 : undefined) : null;
+    }
+    if (seg.jump && i > 0) move = (move ? move + ',' : '') + jumpInFilter(W, H);
     if (subIndex[i] === undefined) {
       filters.push(`[${i}:v]${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps},format=yuv420p[v${i}]`);
     } else {
       const L = plan[i].length;
       const fadeIn = Math.min(0.4, L / 4), fadeOut = Math.min(0.35, L / 4);
       filters.push(`[${i}:v]${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps}[m${i}]`);
-      filters.push(`[${subIndex[i]}:v]format=rgba,fps=${fps},fade=t=in:st=${(i > 0 ? T * 0.5 : 0).toFixed(3)}:d=${fadeIn.toFixed(3)}:alpha=1,fade=t=out:st=${Math.max(0, L - (i < job.segments.length - 1 ? T : 0) - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}:alpha=1[s${i}]`);
+      filters.push(`[${subIndex[i]}:v]format=rgba,fps=${fps},fade=t=in:st=${(plan[i].tin * 0.5).toFixed(3)}:d=${fadeIn.toFixed(3)}:alpha=1,fade=t=out:st=${Math.max(0, L - (i < job.segments.length - 1 ? plan[i + 1].tin : 0) - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}:alpha=1[s${i}]`);
       filters.push(`[m${i}][s${i}]overlay=0:0:format=auto,format=yuv420p[v${i}]`);
     }
   });
@@ -133,7 +182,8 @@ function buildFfmpegArgs(job) {
   for (let i = 1; i < job.segments.length; i++) {
     const out = `[x${i}]`;
     const offset = (plan[i].start).toFixed(3);
-    filters.push(`${last}[v${i}]xfade=transition=${TRANSITIONS[(i - 1 + motionOffset) % TRANSITIONS.length]}:duration=${T}:offset=${offset}${out}`);
+    const tr = job.segments[i].jump ? 'fade' : TRANSITIONS[(i - 1 + motionOffset) % TRANSITIONS.length];
+    filters.push(`${last}[v${i}]xfade=transition=${tr}:duration=${plan[i].tin.toFixed(3)}:offset=${offset}${out}`);
     last = out;
   }
   const videoOut = last;
@@ -245,4 +295,4 @@ async function concatParts({ ffmpegPath, parts, outPath, workDir, musicPath, mus
   ]);
 }
 
-module.exports = { graphToFile, planTimeline, buildFfmpegArgs, renderVideo, concatParts, motionFilter, TRANSITIONS, MOTIONS };
+module.exports = { scrollFilter, jumpInFilter, JUMP_CUT, graphToFile, planTimeline, buildFfmpegArgs, renderVideo, concatParts, motionFilter, TRANSITIONS, MOTIONS };
