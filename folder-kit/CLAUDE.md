@@ -65,7 +65,7 @@ memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gamba
 laporan gagal kalau perintahnya error.
 **Menggabung video:** kalau chapter-chapternya SUDAH punya video, pakai `gabung` (menyambung file jadi, tanpa render ulang,
 tanpa menambah apa pun ke video; beberapa detik). Jangan render ulang hanya untuk menggabung. Video per chapter tetap utuh;
-hasil gabungan ada di `Video\<Kategori>\<Judul>\<Chapter A-Chapter B>\`.
+hasil gabungan ada di `Video\<Kategori>\<Judul>\00 Gabungan Chapter A-Chapter B\` (awalan "00" supaya selalu paling atas di Explorer).
 **Satu video per chapter:** di folder `Video\...\<Chapter>\` hanya boleh ada satu video. Kalau render ulang,
 PINDAHKAN video lama (dan audio lama chapter itu) ke `_Arsip\` dengan struktur folder yang sama sebelum render;
 jangan simpan salinan "(lama)" di folder Video, dan jangan menghapus apa pun.

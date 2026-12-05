@@ -180,7 +180,7 @@ async function makeVideo(args, cfg) {
     .replace(/[<>:"/\\|?*]+/g, '_');
   // tidy: Video\<Kategori>\<Judul>\<Chapter>\file.mp4 (merged chapters: folder "Chapter 1-Chapter 10")
   const safe = (s) => s.replace(/[<>:"/\\|?*]+/g, '_');
-  const chapterFolder = merged ? `${first[first.length - 1]}-${last[last.length - 1]}` : first[first.length - 1];
+  const chapterFolder = merged ? `00 Gabungan ${first[first.length - 1]}-${last[last.length - 1]}` : first[first.length - 1]; // "00": merged videos sort first in Explorer
   const outDir = first.length >= 3 ? path.join(ROOT, DIRS.video, safe(first[0]), safe(first[1]), safe(chapterFolder)) : path.join(ROOT, DIRS.video);
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, `${outName}.mp4`);
@@ -252,7 +252,7 @@ function joinVideos(args, cfg) {
   if (missing.length) throw new Error('Video belum ada untuk: ' + missing.join(', ') + '. Buat videonya dulu (video "<chapter>").');
   const first = relParts(rels[0]), last = relParts(rels[rels.length - 1]);
   const name = safe(args.out || `${first[1]} ${first[first.length - 1]}-${last[last.length - 1]}`);
-  const outDir = path.join(ROOT, DIRS.video, safe(first[0]), safe(first[1]), safe(`${first[first.length - 1]}-${last[last.length - 1]}`));
+  const outDir = path.join(ROOT, DIRS.video, safe(first[0]), safe(first[1]), safe(`00 Gabungan ${first[first.length - 1]}-${last[last.length - 1]}`)); // "00": sorts above the single chapters
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, name + '.mp4');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'panelflow-gabung-'));
