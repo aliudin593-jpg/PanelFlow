@@ -4,6 +4,10 @@ Folder ini membuat video narasi komik. Tidak ada API key: **Claude di chat** men
 **VoiceStudio** (aplikasi lokal) membuat suara, **ffmpeg** membuat video. Aplikasi `app\PanelFlow.exe`
 hanya untuk memotong halaman jadi panel.
 
+**Beep:** setiap kali butuh keputusan/izin/jawaban Dicky (mis. "tutup PanelFlow", pilihan, persetujuan),
+bunyikan beep 3x di laptop DULU, baru bertanya. Saat pekerjaan selesai: beep 3x sekali di akhir saja.
+Beep: `powershell -c "1..3|%{[console]::beep(1000,300);sleep -m 150}"`
+
 ## Susunan folder
 ```
 Panels\<Kategori>\<Judul>\<Chapter>\Potongan\01.png 02.png ...  potongan panel, urutan = nama file
