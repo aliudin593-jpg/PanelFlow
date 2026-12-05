@@ -62,6 +62,9 @@ export interface StyleProfile {
   scores: Record<string, { pages: number; score: number; baseline: number }>;
   /** boxes Dicky deletes from Gaya Saya guesses (logo, lone speech balloon, credit banner, empty strip ...) */
   reject?: RejectModel;
+  /** how he trims plain background / balloons and splits long boxes (learned) */
+  refine?: RefineParams;
+  refineStats?: { pages: number; before: number; after: number };
   /** leave-one-page-out: of the boxes he deleted, how many the filter now removes by itself */
   rejectStats?: { deletions: number; learned: number; keptWronglyDropped: number; balloonRule?: boolean };
   /** one entry per training run, oldest first: shows the cutter improving over time */
@@ -382,7 +385,7 @@ function readingDirectionOf(recs: CutRecord[]): CutParams['readingDirection'] {
 
 const median = (xs: number[]) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-interface PreparedPage { rec: CutRecord; integrals: Map<string, Integral>; examples: RejectExample[] }
+interface PreparedPage { rec: CutRecord; integrals: Map<string, Integral>; examples: RejectExample[]; small?: Raster }
 
 async function preparePage(rec: CutRecord): Promise<PreparedPage | null> {
   const url = await pageImageFor(rec);
@@ -390,7 +393,7 @@ async function preparePage(rec: CutRecord): Promise<PreparedPage | null> {
   const r = await rasterize(url);
   const integrals = new Map<string, Integral>();
   for (const bg of GRID.bgLight) for (const dk of GRID.darkGutters) integrals.set(`${bg}:${dk}`, inkIntegral(r, bg, dk));
-  return { rec, integrals, examples: rejectExamplesOf(rec, r) };
+  return { rec, integrals, examples: rejectExamplesOf(rec, r), small: shrinkRaster(r, 120) };
 }
 
 // ---------------------------------------------------------------------------
@@ -559,6 +562,103 @@ function tuneReject(model: RejectModel) {
   return { deletions: dels.length, learned: best?.hit ?? 0, keptWronglyDropped: best?.wrong ?? 0, balloonRule: !!best?.balloon };
 }
 
+// ---------------------------------------------------------------------------
+// Refine guessed boxes the way Dicky does: keep the artwork, leave out blank/plain background and speech
+// balloons at the ends, cut long plain stretches out of the middle, and split boxes that are too tall to watch.
+// All three settings are learned from his own cuts (0 = he does not do it).
+// ---------------------------------------------------------------------------
+export interface RefineParams { artMin: number; gapRun: number; maxAspect: number }
+export const NO_REFINE: RefineParams = { artMin: 0, gapRun: 0, maxAspect: 0 };
+
+function shrinkRaster(r: Raster, W2: number): Raster {
+  if (r.W <= W2) return r;
+  const f = r.W / W2, H2 = Math.max(1, Math.round(r.H / f));
+  const lum = new Uint8Array(W2 * H2), sat = new Uint8Array(W2 * H2);
+  for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) {
+    const p = Math.min(r.H - 1, Math.floor(y * f)) * r.W + Math.min(r.W - 1, Math.floor(x * f));
+    lum[y * W2 + x] = r.lum[p]; sat[y * W2 + x] = r.sat[p];
+  }
+  return { W: W2, H: H2, lum, sat };
+}
+
+/** Per row of the box: share of "artwork" pixels (textured and not paper-white). Plain colour, gradients = 0. */
+function rowArt(r: Raster, b: Box): { y0: number; art: Float32Array } {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W - 1, Math.ceil((b.x + b.w) * r.W));
+  const y0 = Math.max(0, Math.floor(b.y * r.H)), y1 = Math.min(r.H - 1, Math.ceil((b.y + b.h) * r.H));
+  const n = Math.max(0, y1 - y0), raw = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    const y = y0 + j; let a = 0, c = 0;
+    for (let x = x0; x < x1; x++) {
+      const p = y * r.W + x, l = r.lum[p];
+      const t = Math.abs(l - r.lum[p + 1]) > 18 || (y + 1 < r.H && Math.abs(l - r.lum[p + r.W]) > 18);
+      c++; if (t && l < 215) a++;
+    }
+    raw[j] = c ? a / c : 0;
+  }
+  const art = new Float32Array(n), w = 2; // smooth over 5 rows so a line of text or one thin stroke does not decide
+  for (let j = 0; j < n; j++) { let s = 0, k = 0; for (let d = -w; d <= w; d++) if (j + d >= 0 && j + d < n) { s += raw[j + d]; k++; } art[j] = s / k; }
+  return { y0, art };
+}
+
+function refineOne(r: Raster, b: Box, rp: RefineParams, rows?: { y0: number; art: Float32Array }): Box[] {
+  if (!rp.artMin && !rp.maxAspect) return [b];
+  const { y0, art } = rows || rowArt(r, b);
+  const n = art.length, wPx = b.w * r.W;
+  if (!n) return [b];
+  // segments of artwork rows; a run of non-art rows shorter than gapRun (in box widths) stays inside
+  let segs: [number, number][] = [[0, n]];
+  if (rp.artMin) {
+    segs = [];
+    const minGap = rp.gapRun ? rp.gapRun * wPx : Infinity;
+    let start = -1, lastArt = -1;
+    for (let j = 0; j < n; j++) {
+      if (art[j] >= rp.artMin) {
+        if (start < 0) start = j;
+        else if (j - lastArt - 1 >= minGap) { segs.push([start, lastArt + 1]); start = j; }
+        lastArt = j;
+      }
+    }
+    if (start >= 0) segs.push([start, lastArt + 1]);
+    segs = segs.filter(([a, z]) => z - a >= 0.12 * wPx);
+    if (!segs.length) return [b]; // nothing clearly art: leave it to the delete filter
+  }
+  // too tall to watch: split at the quietest rows near even split points
+  const out: [number, number][] = [];
+  for (const [a, z] of segs) {
+    const h = z - a;
+    if (!rp.maxAspect || h <= rp.maxAspect * wPx) { out.push([a, z]); continue; }
+    const parts = Math.ceil(h / (rp.maxAspect * wPx));
+    let prev = a;
+    for (let k = 1; k < parts; k++) {
+      const target = a + (h * k) / parts, win = h / parts * 0.3;
+      let best = Math.round(target), bestV = Infinity;
+      for (let j = Math.max(prev + 1, Math.round(target - win)); j <= Math.min(z - 2, Math.round(target + win)); j++) if (art[j] < bestV) { bestV = art[j]; best = j; }
+      out.push([prev, best]); prev = best;
+    }
+    out.push([prev, z]);
+  }
+  return out.map(([a, z]) => ({ x: b.x, w: b.w, y: (y0 + a) / r.H, h: (z - a) / r.H, order: b.order }));
+}
+
+export function refineBoxes(r: Raster, boxes: Box[], rp: RefineParams | undefined): Box[] {
+  if (!rp) return boxes;
+  return boxes.flatMap((b) => refineOne(r, b, rp)).map((b, i) => ({ ...b, order: i }));
+}
+
+/** Pick the refine settings that bring the guesses closest to Dicky's final cuts (0 = leave as is). */
+function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
+  const pre = pages.map((pg) => ({ ...pg, rows: pg.base.map((b) => rowArt(pg.r, b)) }));
+  const evalP = (rp: RefineParams) => pre.reduce((s, pg) => s + pageScore(pg.base.flatMap((b, i) => refineOne(pg.r, b, rp, pg.rows[i])), pg.truth), 0) / Math.max(1, pre.length);
+  const before = evalP(NO_REFINE);
+  let best = NO_REFINE, bestS = before;
+  for (const artMin of [0, 0.04, 0.07, 0.1, 0.14, 0.2]) for (const gapRun of [0, 0.15, 0.3, 0.5]) for (const maxAspect of [0, 1, 1.3, 1.7, 2.2, 3]) {
+    if (!artMin && gapRun) continue;
+    const rp = { artMin, gapRun, maxAspect }, sc = evalP(rp);
+    if (sc > bestS + 0.002) { bestS = sc; best = rp; }
+  }
+  return { params: best, stats: { pages: pre.length, before, after: bestS } };
+}
+
 function trainGroup(pages: PreparedPage[]) {
   const dir = readingDirectionOf(pages.map((p) => p.rec));
   const candidates = [...gridParams(dir)];
@@ -642,6 +742,15 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   prepared.forEach((pg, i) => pg.examples.forEach((e) => { e.p = i; }));
   profile.reject = buildRejectModel(prepared.flatMap((p) => p.examples));
   if (profile.reject) profile.rejectStats = tuneReject(profile.reject);
+  // how he trims and splits: start from what the cutter guessed (or the Gaya Saya guess he corrected)
+  const gp = profile.params['*'];
+  const refineSet = prepared.filter((pg) => pg.small && pg.integrals.size && pg.rec.boxes.length).slice(-80).map((pg) => ({
+    r: pg.small!, truth: pg.rec.boxes,
+    base: pg.rec.suggestion?.boxes.length ? pg.rec.suggestion.boxes : cutWithIntegral(pg.integrals.get(`${gp.bgLight}:${gp.darkGutters}`)!, gp),
+  }));
+  const tuned = tuneRefine(refineSet);
+  profile.refine = tuned.params; profile.refineStats = tuned.stats;
+  for (const pg of prepared) delete pg.small;
   const previous = await getStyleProfile();
   const summary = await datasetSummary();
   profile.history = [...(previous?.history || []), {
@@ -657,7 +766,8 @@ export async function suggestCutsLocal(pageUrl: string, category?: string): Prom
   const profile = await getStyleProfile();
   const params = (category && profile?.params[category]) || profile?.params['*'] || DEFAULT_PARAMS;
   const r = await rasterize(pageUrl);
-  const boxes = cutWithIntegral(inkIntegral(r, params.bgLight, params.darkGutters), params);
+  const cut = cutWithIntegral(inkIntegral(r, params.bgLight, params.darkGutters), params);
+  const boxes = refineBoxes(shrinkRaster(r, 120), cut, profile?.refine);
   return filterRejected(profile?.reject, r, boxes).map(toRect1000);
 }
 

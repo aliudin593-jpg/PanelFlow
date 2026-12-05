@@ -60,6 +60,12 @@ he kept. `editStats` says what he did: `adjusted` (edges moved), `added`
   the boxes he kept. A lone speech balloon is something he never keeps; if `rejectStats.balloonRule` is false
   while balloons still slip through, look at his kept boxes that resemble balloons (they block the rule) instead
   of forcing it on. Old profiles (`reject.v` != 2) are retrained once at app start.
+- **Trim and split like Dicky** (`refineBoxes`, learned by `tuneRefine`): he keeps only the artwork. Rows
+  without art (blank space, a long plain/gradient colour background, speech balloons) are cut off the ends of
+  a guessed box, a long non-art stretch inside a box splits it in two, and a box taller than `maxAspect`
+  box-widths is split at the quietest rows (too-long crops look bad in the video). `artMin`, `gapRun` and
+  `maxAspect` are chosen on his own pages (guess vs final cut); 0 means he does not do it. `refineStats` shows
+  the match before/after on his pages.
 - Patterns Dicky always deletes (Dec 2026, Barbarian Chapter 4): the title logo on the first page,
   a box around only a speech balloon (he never keeps a balloon alone), narrow side strips on a mostly
   blank page, scanlator credit banners at the end. Never "fix" these by hand-coded rules; make sure
