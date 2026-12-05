@@ -9,7 +9,7 @@ import { ManualPanelSelector } from './components/ManualPanelSelector';
 import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing';
 import { stripLayout, cropStrip, boxesPerPage, type StripLayout } from './services/stitch';
 import { desktop } from './services/desktop';
-import { recordPageCuts, suggestionWasFixed, correctionReport, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
+import { recordPageCuts, suggestionWasFixed, correctionReport, getStyleProfile, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
 import { LibraryView } from './components/LibraryView';
 import { VideoJob } from './components/VideoJob';
@@ -64,6 +64,14 @@ export default function CutterApp() {
   };
   useEffect(() => {
     refresh().then((i) => { if (i?.last) setMeta((m) => ({ ...m, kategori: i.last.kategori || '' })); });
+    // older style profiles do not know the boxes Dicky deletes yet: learn them once, quietly, in the background
+    (async () => {
+      const [prof, sum] = await Promise.all([getStyleProfile(), datasetSummary()]);
+      if (prof && prof.reject) return;
+      if (!sum.corrections) return;
+      await trainCutStyle();
+      setSummary(await datasetSummary().catch(() => null));
+    })().catch(() => { /* try again next start */ });
   }, []);
 
   const [openAfterSave, setOpenAfterSave] = useState(() => localStorage.getItem(LS_OPEN) === '1');
