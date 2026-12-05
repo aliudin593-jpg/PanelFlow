@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('panelflow', {
   explorerRename: (q) => ipcRenderer.invoke('explorer:rename', q),
   explorerTrash: (dir) => ipcRenderer.invoke('explorer:trash', dir),
   explorerTrashMany: (dirs) => ipcRenderer.invoke('explorer:trashMany', dirs),
+  explorerMove: (q) => ipcRenderer.invoke('explorer:move', q),
   explorerSearch: (q) => ipcRenderer.invoke('explorer:search', q),
   explorerOpen: (dir) => ipcRenderer.invoke('explorer:open', dir),
   libraryThumb: (dir) => ipcRenderer.invoke('library:thumb', dir),

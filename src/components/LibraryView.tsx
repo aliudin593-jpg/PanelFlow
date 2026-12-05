@@ -2,9 +2,10 @@
 // folders in <PanelFlow>\Panels. Like the first PanelFlow library, but on disk.
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { ChevronLeft, Plus, Scissors, Trash2, Pencil, ExternalLink, ImageIcon, Search, X, Loader2, FolderOpen, List, Grid3X3, LayoutGrid, Square, Check, Film } from 'lucide-react';
+import { ChevronLeft, Plus, Scissors, FolderInput, Trash2, Pencil, ExternalLink, ImageIcon, Search, X, Loader2, FolderOpen, List, Grid3X3, LayoutGrid, Square, Check, Film } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { desktop, type ExplorerFolder, type ExplorerListing } from '../services/desktop';
+import { MoveDialog } from './MoveDialog';
 
 export type LibraryLevel = 'kategori' | 'judul' | 'chapter';
 export type ViewMode = 'details' | 'small' | 'medium' | 'large';
@@ -82,6 +83,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
   const pickView = (v: ViewMode) => { setView(v); localStorage.setItem(LS_VIEW, v); };
   // multiple choice: checkbox, Ctrl+click, Shift+click
   const [picked, setPicked] = useState<string[]>([]);
+  const [moving, setMoving] = useState<string[] | null>(null);
   const [anchor, setAnchor] = useState<number | null>(null);
   useEffect(() => { setPicked([]); setAnchor(null); }, [dir]);
   const toggle = (p: string, idx: number, shiftKey = false) => {
@@ -187,6 +189,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
   const tools = (f: ExplorerFolder, inline = false) => (
     <div className={`${inline ? 'absolute inset-y-0 right-0 items-center' : 'absolute top-2 right-2'} z-10 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity`} onClick={(e) => e.stopPropagation()}>
       <button title="Ganti nama" className="w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-blue-600" onClick={() => { setRenaming(f.path); setName(f.name); }}><Pencil className="w-3.5 h-3.5" /></button>
+      {(level !== 'kategori' || f.rel) && (f.rel ? f.rel.split(/[\\/]/).length >= 2 : true) && <button title={f.isChapter ? 'Pindahkan ke judul lain' : 'Pindahkan ke kategori lain'} className="w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-blue-600" onClick={() => setMoving([f.path])}><FolderInput className="w-3.5 h-3.5" /></button>}
       <button title="Buka di Windows" className="w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-blue-600" onClick={() => desktop!.explorerOpen(f.path)}><ExternalLink className="w-3.5 h-3.5" /></button>
       <button title="Hapus (ke Recycle Bin)" className="w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-red-600" onClick={() => remove(f.path)}><Trash2 className="w-3.5 h-3.5" /></button>
     </div>
@@ -229,12 +232,17 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
         )}
       </div>
 
+      {moving && <MoveDialog dirs={moving} onClose={() => setMoving(null)} onMoved={() => {
+        if (selectedChapter && moving.some((m) => selectedChapter.toLowerCase().startsWith(m.toLowerCase()))) onSelectChapter(null);
+        setPicked([]); setQuery(''); load(list?.dir || null);
+      }} />}
       {picked.length > 0 && (
         <div className="sticky top-0 z-30 flex flex-wrap items-center gap-2 rounded-xl border border-blue-500/40 bg-blue-500/10 backdrop-blur px-3 py-2 text-sm">
           <b>{picked.length} dipilih</b>
           <button className="text-xs text-blue-300 hover:underline" onClick={() => setPicked(rows.map((f) => f.path))}>Pilih semua</button>
           <div className="ml-auto flex gap-2">
             {onMakeVideo && <Button size="sm" className="bg-blue-600 hover:bg-blue-700 text-white" onClick={makeVideo}><Film className="w-4 h-4 mr-1.5" />Buat video</Button>}
+            {level !== 'kategori' && !results && <Button size="sm" variant="outline" onClick={() => setMoving(picked)}><FolderInput className="w-4 h-4 mr-1.5" />Pindahkan</Button>}
             <Button size="sm" variant="outline" className="text-red-400 border-red-500/40 hover:bg-red-500/10" onClick={removePicked}><Trash2 className="w-4 h-4 mr-1.5" />Hapus</Button>
             <Button size="sm" variant="ghost" onClick={() => setPicked([])}>Batal</Button>
           </div>

@@ -45,6 +45,7 @@ export interface DesktopApi {
   explorerRename(q: { dir: string; name: string }): Promise<string>;
   explorerTrash(dir: string): Promise<boolean>;
   explorerTrashMany(dirs: string[]): Promise<number>;
+  explorerMove(q: { dirs: string[]; to: string }): Promise<{ moved: { from: string; to: string }[]; skipped: string[] }>;
   explorerSearch(q: string): Promise<ExplorerFolder[]>;
   explorerOpen(dir: string): Promise<string>;
   libraryThumb(dir: string): Promise<string | null>;

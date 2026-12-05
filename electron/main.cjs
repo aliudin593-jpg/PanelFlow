@@ -249,6 +249,53 @@ function registerIpc() {
     for (const p of ps) await shell.trashItem(p);
     return ps.length;
   });
+  /**
+   * Move titles to another Kategori, or chapters to another title. Teks and Audio of the same
+   * Kategori\Judul(\Chapter) and the voice per title move along. Never overwrites: a name that is
+   * already taken at the destination is skipped and reported.
+   */
+  ipcMain.handle('explorer:move', (_e, { dirs, to }) => {
+    const base = path.resolve(panelsRoot());
+    const relOf = (abs) => path.relative(base, abs).split(/[\\/]+/).filter(Boolean);
+    const dest = inside(to);
+    const destRel = relOf(dest);
+    if (!destRel.length || destRel.length > 2) throw new Error('Tujuan harus Kategori atau Judul');
+    destRel.forEach((n, i) => { destRel[i] = safeName(n, ''); if (!destRel[i]) throw new Error('Nama tujuan kosong'); });
+    const moved = [], skipped = [];
+    const voiceFile = path.join(toolsDir(), 'suara-judul.json');
+    const voices = readJson(voiceFile, {});
+    let voicesChanged = false;
+    for (const d of dirs || []) {
+      const src = inside(d);
+      const rel = relOf(src);
+      const name = rel[rel.length - 1];
+      if (rel.length !== destRel.length + 1) { skipped.push(`${name}: ${rel.length === 2 ? 'judul hanya bisa dipindah ke kategori' : rel.length === 3 ? 'chapter hanya bisa dipindah ke judul' : 'kategori tidak bisa dipindah'}`); continue; }
+      const newRel = [...destRel, name];
+      if (newRel.join('/').toLowerCase() === rel.join('/').toLowerCase()) continue;
+      const taken = ['Panels', 'Teks', 'Audio'].some((t) => fs.existsSync(path.join(root(), t, ...newRel)) && fs.existsSync(path.join(root(), t, ...rel)));
+      if (taken) { skipped.push(`${name}: sudah ada "${name}" di ${destRel.join(' / ')}`); continue; }
+      try {
+        for (const t of ['Panels', 'Teks', 'Audio']) {
+          const from = path.join(root(), t, ...rel), dst = path.join(root(), t, ...newRel);
+          if (!fs.existsSync(from)) continue;
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.renameSync(from, dst);
+          // remove a Judul folder left empty in Teks/Audio after moving its last chapter
+          if (t !== 'Panels' && rel.length === 3) { try { if (!fs.readdirSync(path.dirname(from)).length) fs.rmdirSync(path.dirname(from)); } catch { /* ignore */ } }
+        }
+        if (rel.length === 2) {
+          const oldKey = rel.join('/'), newKey = newRel.join('/');
+          if (voices[oldKey] && !voices[newKey]) { voices[newKey] = voices[oldKey]; delete voices[oldKey]; voicesChanged = true; }
+        }
+        const st = readSettings();
+        const oldAbs = src, newAbs = path.join(base, ...newRel);
+        if (st.lastSaveDir && st.lastSaveDir.toLowerCase().startsWith(oldAbs.toLowerCase())) writeSettings({ ...st, lastSaveDir: newAbs + st.lastSaveDir.slice(oldAbs.length) });
+        moved.push({ from: src, to: newAbs });
+      } catch (e) { skipped.push(`${name}: ${e.code === 'EBUSY' || e.code === 'EPERM' ? 'sedang dipakai program lain, tutup dulu foldernya' : e.message}`); }
+    }
+    if (voicesChanged) { fs.mkdirSync(toolsDir(), { recursive: true }); fs.writeFileSync(voiceFile, JSON.stringify(voices, null, 2)); }
+    return { moved, skipped };
+  });
   ipcMain.handle('explorer:search', (_e, q) => {
     const needle = String(q || '').trim().toLowerCase();
     if (!needle) return [];
