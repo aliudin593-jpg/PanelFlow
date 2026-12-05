@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const cutDataset = require('./lib/cutDataset.cjs');
 const folderLearn = require('./lib/folderLearn.cjs');
 const suwayomi = require('./lib/suwayomiImport.cjs');
+const { followMoves } = require('./lib/followMoves.cjs');
 
 const isDev = !app.isPackaged && !!process.env.VITE_DEV_SERVER_URL;
 const IMG = /\.(png|jpe?g|webp)$/i;
@@ -24,7 +25,8 @@ function defaultRoot() {
   if (app.isPackaged) return path.dirname(path.dirname(process.execPath));
   return process.env.PANELFLOW_ROOT || path.join(app.getPath('documents'), 'PanelFlow');
 }
-const root = () => readSettings().root || defaultRoot();
+// a main folder that was moved or renamed falls back to the folder the app sits in
+const root = () => { const r = readSettings().root; return r && fs.existsSync(r) ? r : defaultRoot(); };
 const POT = 'Potongan';
 const ASLI = 'Asli';
 const datasetDir = () => path.join(root(), '.belajar-potong');
@@ -117,13 +119,16 @@ function createWindow() {
 // ---------------- Suwayomi: chapters downloaded there appear in the Library by themselves
 const suwaCfg = () => {
   const s = readSettings().suwayomi || {};
-  const dir = s.dir || suwayomi.guessDownloadsDir(root());
-  return { dir, enabled: s.enabled !== false && !!dir, kategori: s.kategori || 'Manhwa' };
+  // read fresh each time: follows Suwayomi's own download folder setting when it is moved
+  const r = suwayomi.resolveDownloadsDir(root(), s.dir);
+  return { dir: r.dir, from: r.from, picked: s.dir || null, enabled: s.enabled !== false && !!r.dir, kategori: s.kategori || 'Manhwa' };
 };
 let suwaBusy = false, suwaTimer = null, suwaLast = null;
 const broadcast = (ch, data) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(ch, data); };
 /** Import a few chapters at a time so the window stays responsive; keeps going until nothing is left. */
 async function suwayomiRun(force) {
+  // titles moved/renamed in Explorer: Teks, Audio and the title voice follow Panels
+  try { const m = followMoves(root()); if (m.length) console.log('[PanelFlow] ikut dipindah:', m.join(', ')); } catch { /* ignore */ }
   const cfg = suwaCfg();
   if (suwaBusy || !cfg.dir || (!cfg.enabled && !force)) return suwaLast;
   suwaBusy = true;
@@ -648,6 +653,7 @@ function registerIpc() {
     writeSettings({ ...st, suwayomi: { ...(st.suwayomi || {}), dir: r.filePaths[0] } });
     return r.filePaths[0];
   });
+  ipcMain.handle('suwayomi:autoDir', () => { const st = readSettings(); const sw = { ...(st.suwayomi || {}) }; delete sw.dir; writeSettings({ ...st, suwayomi: sw }); return suwaCfg().dir; });
   ipcMain.handle('suwayomi:run', () => suwayomiRun(true));
   ipcMain.handle('suwayomi:skipExisting', () => { const cfg = suwaCfg(); return cfg.dir ? suwayomi.markAllSeen(root(), cfg.dir) : 0; });
 }

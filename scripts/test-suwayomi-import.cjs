@@ -29,3 +29,34 @@ const z=path.join(root,'Panels','Manhwa','Zip Title','Chapter 9','Asli'); consol
 fs.rmSync(path.join(root,'Panels','Manhwa','A Cadet_!','Chapter 1'),{recursive:true});
 let r3=S.importNew({root,downloads:dl}); console.log('again', r3.imported.length, 'pending', S.pendingCount(root,dl));
 setOld(path.join(m,'A Cadet_!','Chapter 4')); console.log('skip', S.markAllSeen(root,dl), S.pendingCount(root,dl));
+
+// ---- follows moves: title moved to another Kategori and renamed keeps getting new chapters
+{
+  const { followMoves } = require('../electron/lib/followMoves.cjs');
+  const P = path.join(root, 'Panels');
+  // Dicky moves "A Cadet_!" from Manhwa to Manhua and renames it
+  fs.mkdirSync(path.join(P, 'Manhua'), { recursive: true });
+  fs.renameSync(path.join(P, 'Manhwa', 'A Cadet_!'), path.join(P, 'Manhua', 'Cadet Prophet'));
+  // Teks of the old place and a voice for it
+  mk(path.join(root, 'Teks', 'Manhwa', 'Zip Title', 'Chapter 9'), { '01.txt': 'halo' });
+  fs.mkdirSync(path.join(P, 'Manga'), { recursive: true });
+  fs.renameSync(path.join(P, 'Manhwa', 'Zip Title'), path.join(P, 'Manga', 'Zip Title'));
+  mk(path.join(root, 'tools'), { 'suara-judul.json': JSON.stringify({ 'Manhwa/Zip Title': 'ash' }) });
+  console.log('moved', followMoves(root));
+  assert.ok(fs.existsSync(path.join(root, 'Teks', 'Manga', 'Zip Title', 'Chapter 9', '01.txt')));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'tools', 'suara-judul.json'), 'utf8')), { 'Manga/Zip Title': 'ash' });
+  mk(path.join(m, 'A Cadet_!', 'Chapter 7'), { '001.jpg': 'n' }); setOld(path.join(m, 'A Cadet_!', 'Chapter 7'));
+  const r4 = S.importNew({ root, downloads: dl, kategori: 'Manhwa' });
+  console.log('new chapter ->', r4.imported.map((x) => x.kategori + '/' + x.judul + '/' + x.chapter));
+  assert.equal(r4.imported[0].kategori + '/' + r4.imported[0].judul, 'Manhua/Cadet Prophet');
+  // conf-driven downloads dir
+  const sw = path.join(T, 'Suwayomi', 'data');
+  const other = path.join(T, 'Elsewhere', 'dl');
+  fs.mkdirSync(path.join(other, 'mangas'), { recursive: true });
+  fs.writeFileSync(path.join(sw, 'server.conf'), `server.downloadsPath = "${other.replace(/\\/g, '\\\\')}"\n`);
+  assert.equal(S.resolveDownloadsDir(root, null).dir, other);
+  assert.equal(S.resolveDownloadsDir(root, path.join(T, 'gone')).dir, other);
+  fs.writeFileSync(path.join(sw, 'server.conf'), 'server.downloadsPath = ""\n');
+  assert.equal(S.resolveDownloadsDir(root, null).dir, path.join(sw, 'downloads'));
+  console.log('ok: moves followed, downloads dir read from server.conf');
+}

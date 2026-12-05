@@ -73,6 +73,11 @@ export function SuwayomiImport({ onImported }: { onImported: () => void }) {
               <div className={`flex-1 truncate rounded-lg bg-foreground/5 px-2 py-1.5 text-xs ${st.exists ? '' : 'text-amber-500'}`} title={st.dir || ''}>{st.dir || 'Belum ketemu, pilih foldernya'}</div>
               <Button size="sm" variant="outline" onClick={async () => { if (await desktop!.suwayomiChooseDir()) load(); }}><FolderOpen className="w-4 h-4" /></Button>
             </div>
+            <div className="text-[11px] text-foreground/45">
+              {st.from === 'pilihan' ? <>Folder pilihanmu. <button className="underline hover:text-foreground" onClick={async () => { await desktop!.suwayomiAutoDir(); load(); }}>Ikuti pengaturan Suwayomi</button></>
+                : st.from === 'server.conf' ? 'Otomatis dari pengaturan Suwayomi (Settings > Downloads). Kalau lokasinya kamu pindah di Suwayomi, ikut pindah.'
+                : 'Ditebak otomatis.'}
+            </div>
             {st.dir && !st.exists && <div className="text-xs text-amber-500">Folder ini tidak ada. Lihat Suwayomi &gt; Settings &gt; Downloads.</div>}
           </div>
 
@@ -82,7 +87,7 @@ export function SuwayomiImport({ onImported }: { onImported: () => void }) {
               {[...new Set([...KATEGORI, st.kategori])].map((k) => <option key={k}>{k}</option>)}
             </select>
           </div>
-          <p className="text-[11px] text-foreground/45">Judul yang sudah ada di Library tetap masuk ke kategorinya sendiri. Kalau ComicInfo dari Suwayomi menyebut manga/manhwa/manhua, itu yang dipakai.</p>
+          <p className="text-[11px] text-foreground/45">Judul yang sudah ada di Library tetap masuk ke foldernya sendiri, juga kalau sudah kamu pindah ke kategori lain atau ganti nama. Kalau ComicInfo dari Suwayomi menyebut manga/manhwa/manhua, itu yang dipakai.</p>
 
           <div className="flex items-center gap-2 pt-1">
             <Button size="sm" onClick={runNow} disabled={running || st.busy || !st.exists}>

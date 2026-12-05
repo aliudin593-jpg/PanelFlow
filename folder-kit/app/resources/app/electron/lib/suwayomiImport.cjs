@@ -27,6 +27,56 @@ function safeName(name, fallback) {
 const dirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort(natural); } catch { return []; } };
 const files = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort(natural); } catch { return []; } };
 
+// ---------------------------------------------------------------- where Suwayomi keeps its downloads
+const exists = (p) => { try { return !!p && fs.existsSync(p); } catch { return false; } };
+
+/** Suwayomi data folders we can find: from its launcher .bat (-D...rootDir=), next to PanelFlow, or the default AppData place. */
+function suwayomiDataRoots(root) {
+  const out = [];
+  const add = (p) => { if (p && exists(path.join(p, 'server.conf')) && !out.some((x) => x.toLowerCase() === path.resolve(p).toLowerCase())) out.push(path.resolve(p)); };
+  const parents = [path.dirname(root), root];
+  for (const par of parents) {
+    const sw = path.join(par, 'Suwayomi');
+    for (const f of files(sw)) {
+      if (!/\.(bat|cmd)$/i.test(f)) continue;
+      try {
+        const txt = fs.readFileSync(path.join(sw, f), 'utf8');
+        const m = /rootDir=("?)([^"\r\n]+?)\1(\s|$)/i.exec(txt);
+        if (m) add(path.resolve(sw, m[2].replace(/%~dp0\\?/gi, '')));
+      } catch { /* ignore */ }
+    }
+    add(path.join(sw, 'data'));
+    add(sw);
+  }
+  if (process.env.LOCALAPPDATA) add(path.join(process.env.LOCALAPPDATA, 'Tachidesk'));
+  if (process.env.HOME) add(path.join(process.env.HOME, '.local', 'share', 'Tachidesk'));
+  return out;
+}
+
+/** server.downloadsPath from Suwayomi's server.conf (empty = <data>/downloads). */
+function downloadsFromConf(dataRoot) {
+  try {
+    const txt = fs.readFileSync(path.join(dataRoot, 'server.conf'), 'utf8');
+    const m = /^\s*server\.downloadsPath\s*[=:]\s*"((?:[^"\\]|\\.)*)"/m.exec(txt);
+    const v = m ? m[1].replace(/\\(["\\])/g, '$1').trim() : '';
+    return v ? path.resolve(dataRoot, v) : path.join(dataRoot, 'downloads');
+  } catch { return path.join(dataRoot, 'downloads'); }
+}
+
+/**
+ * The downloads folder to watch. A folder Dicky picked wins while it exists; otherwise it is read
+ * fresh from Suwayomi's own settings every time, so moving the downloads in Suwayomi is followed.
+ */
+function resolveDownloadsDir(root, picked) {
+  if (picked && exists(picked)) return { dir: picked, from: 'pilihan' };
+  for (const d of suwayomiDataRoots(root)) {
+    const dl = downloadsFromConf(d);
+    if (exists(mangasDir(dl))) return { dir: dl, from: 'server.conf', dataRoot: d };
+  }
+  const g = guessDownloadsDir(root);
+  return g ? { dir: g, from: 'tebakan' } : { dir: picked || null, from: picked ? 'pilihan' : null };
+}
+
 /** Where Suwayomi's downloads probably are: next to the PanelFlow folder, or in its default AppData place. */
 function guessDownloadsDir(root) {
   const cands = [
@@ -101,10 +151,31 @@ function writeState(root, st) {
   if (process.platform === 'win32') { try { require('node:child_process').execFile('attrib', ['+h', f], () => {}); } catch { /* ignore */ } }
 }
 
-/** Existing Kategori of a title in Panels (case-insensitive), so a title stays where Dicky put it. */
-function existingKategori(panelsRoot, judul) {
-  for (const k of dirs(panelsRoot)) for (const j of dirs(path.join(panelsRoot, k))) if (j.toLowerCase() === judul.toLowerCase()) return { kategori: k, judul: j };
-  return null;
+const MARK = '.suwayomi';
+/**
+ * Where a title lives in Panels now. Each imported title folder holds a hidden ".suwayomi" note with
+ * its Suwayomi name, so a title Dicky moved to another Kategori or renamed keeps getting its new
+ * chapters. Without a note, a folder with the same name is used.
+ */
+function existingTitle(panelsRoot, title) {
+  const want = title.toLowerCase();
+  let byName = null;
+  for (const k of dirs(panelsRoot)) for (const j of dirs(path.join(panelsRoot, k))) {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(panelsRoot, k, j, MARK), 'utf8'));
+      if (String(m.title || '').toLowerCase() === want) return { kategori: k, judul: j };
+    } catch { /* no note */ }
+    if (!byName && j.toLowerCase() === safeName(title, '').toLowerCase()) byName = { kategori: k, judul: j };
+  }
+  return byName;
+}
+function markTitle(titleDir, source, title) {
+  const f = path.join(titleDir, MARK);
+  if (fs.existsSync(f)) return;
+  try {
+    fs.writeFileSync(f, JSON.stringify({ title, source }, null, 1));
+    if (process.platform === 'win32') require('node:child_process').execFile('attrib', ['+h', f], () => {});
+  } catch { /* ignore */ }
 }
 
 /**
@@ -141,8 +212,17 @@ function importNew(opts) {
   const st = readState(root);
   st.imported = st.imported || {};
   const res = { imported: [], skipped: 0, waiting: 0, errors: [] };
+  const marked = new Set();
   for (const c of findChapters(opts.downloads)) {
-    if (st.imported[c.key]) { res.skipped++; continue; }
+    if (st.imported[c.key]) {
+      // titles imported before the ".suwayomi" note existed get one, so later moves/renames are followed
+      if (!marked.has(c.title)) {
+        marked.add(c.title);
+        const t = existingTitle(panelsRoot, c.title);
+        if (t) markTitle(path.join(panelsRoot, t.kategori, t.judul), c.source, c.title);
+      }
+      res.skipped++; continue;
+    }
     if (opts.limit && res.imported.length >= opts.limit) { res.more = true; break; }
     try {
       // pages + ComicInfo, and wait until Suwayomi has finished writing them
@@ -164,7 +244,7 @@ function importNew(opts) {
       if (!pages.length) { res.waiting++; continue; }
       const info = comicInfo(infoText);
       const judulRaw = safeName(c.title, 'Tanpa Judul');
-      const known = existingKategori(panelsRoot, judulRaw);
+      const known = existingTitle(panelsRoot, c.title);
       const kategori = known ? known.kategori : safeName(guessKategori(info, fallback), fallback);
       const judul = known ? known.judul : judulRaw;
       const chapter = safeName(chapterName(c.chapter), 'Chapter');
@@ -183,6 +263,7 @@ function importNew(opts) {
         const dst = path.join(asli, `page-${String(i + 1).padStart(width, '0')}.${ext}`);
         if (p.file) fs.copyFileSync(p.file, dst); else fs.writeFileSync(dst, p.data);
       });
+      markTitle(path.dirname(chDir), c.source, c.title);
       st.imported[c.key] = { at: now, dir: path.relative(root, chDir), pages: pages.length };
       res.imported.push({ kategori, judul, chapter, pages: pages.length, dir: chDir });
     } catch (e) {
@@ -208,4 +289,4 @@ function pendingCount(root, downloads) {
   return findChapters(downloads).filter((c) => !(st.imported || {})[c.key]).length;
 }
 
-module.exports = { importNew, findChapters, guessDownloadsDir, mangasDir, markAllSeen, pendingCount, chapterName, guessKategori, comicInfo, readZipImages };
+module.exports = { importNew, findChapters, guessDownloadsDir, resolveDownloadsDir, suwayomiDataRoots, downloadsFromConf, existingTitle, mangasDir, markAllSeen, pendingCount, chapterName, guessKategori, comicInfo, readZipImages };

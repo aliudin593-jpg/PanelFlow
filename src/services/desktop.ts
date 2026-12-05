@@ -31,7 +31,7 @@ export interface ExplorerFolder { name: string; path: string; isChapter: boolean
 export interface ExplorerListing { dir: string; root: string; atRoot: boolean; crumbs: { name: string; path: string }[]; folders: ExplorerFolder[]; here: { panels: number; pages: number; isChapter: boolean } }
 export interface SuwayomiChapter { kategori: string; judul: string; chapter: string; pages: number; dir: string }
 export interface SuwayomiRun { imported: SuwayomiChapter[]; waiting: number; errors: string[]; at: number }
-export interface SuwayomiStatus { dir: string | null; enabled: boolean; kategori: string; exists: boolean; pending: number; busy: boolean; last: SuwayomiRun | null }
+export interface SuwayomiStatus { dir: string | null; from: 'pilihan' | 'server.conf' | 'tebakan' | null; picked: string | null; enabled: boolean; kategori: string; exists: boolean; pending: number; busy: boolean; last: SuwayomiRun | null }
 export interface DesktopApi {
   isDesktop: true;
   platform: string;
@@ -67,6 +67,7 @@ export interface DesktopApi {
   suwayomiGet(): Promise<SuwayomiStatus>;
   suwayomiSet(patch: { enabled?: boolean; kategori?: string }): Promise<boolean>;
   suwayomiChooseDir(): Promise<string | null>;
+  suwayomiAutoDir(): Promise<string | null>;
   suwayomiRun(): Promise<SuwayomiRun | null>;
   suwayomiSkipExisting(): Promise<number>;
   onSuwayomiImported(cb: (ev: { imported: SuwayomiChapter[]; done: boolean }) => void): () => void;

@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('panelflow', {
   suwayomiGet: () => ipcRenderer.invoke('suwayomi:get'),
   suwayomiSet: (patch) => ipcRenderer.invoke('suwayomi:set', patch),
   suwayomiChooseDir: () => ipcRenderer.invoke('suwayomi:chooseDir'),
+  suwayomiAutoDir: () => ipcRenderer.invoke('suwayomi:autoDir'),
   suwayomiRun: () => ipcRenderer.invoke('suwayomi:run'),
   suwayomiSkipExisting: () => ipcRenderer.invoke('suwayomi:skipExisting'),
   onSuwayomiImported: (cb) => { const f = (_e, ev) => cb(ev); ipcRenderer.on('suwayomi:imported', f); return () => ipcRenderer.removeListener('suwayomi:imported', f); },
