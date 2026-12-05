@@ -1,0 +1,455 @@
+// PanelFlow Potong: the only thing the desktop app does is cut comic pages into
+// panels and save them to the folder Dicky wants. Narration, audio and video
+// are made from the chat with the scripts in <PanelFlow>/tools.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { toast, Toaster } from 'sonner';
+import { Scissors, FolderOpen, Upload, Brain, Save, Loader2, FolderInput, RotateCcw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { ManualPanelSelector } from './components/ManualPanelSelector';
+import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing';
+import { desktop } from './services/desktop';
+import { recordPageCuts, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
+import { learnFromFolders } from './services/folderLearning';
+import { LibraryView } from './components/LibraryView';
+import { VoicePicker } from './components/VoicePicker';
+import { VideoJob } from './components/VideoJob';
+import { VideosView } from './components/VideosView';
+import type { ExplorerListing } from './services/desktop';
+
+type Rects = { pageIndex: number; rects: { x: number; y: number; width: number; height: number }[] }[];
+const CATEGORIES = ['Manhwa', 'Manga', 'Manhua', 'Webtoon', 'Komik Indonesia', 'Komik Barat', 'Lainnya'];
+const LS_CATS = 'pf-cutter-categories';
+const LS_OPEN = 'pf-cutter-open-after-save';
+const NEW = '__new__';
+const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+
+/** "Chapter 9" -> "Chapter 10", "Ch 009" -> "Ch 010" */
+function nextChapterName(name: string) {
+  const m = /^(.*?)(\d+)(\D*)$/.exec(name);
+  if (!m) return name;
+  return m[1] + String(parseInt(m[2], 10) + 1).padStart(m[2].length, '0') + m[3];
+}
+
+interface Pending { panels: string[]; rects: Rects; suggestions: Record<number, { source: SuggestionSource; rects: Rect1000[] }> }
+
+export default function CutterApp() {
+  const [info, setInfo] = useState<Awaited<ReturnType<NonNullable<typeof desktop>['cutterInfo']>> | null>(null);
+  // Kategori / Judul / Chapter now come from the folder Dicky picks (Panels\<Kategori>\<Judul>\<Chapter>)
+  const [meta, setMeta] = useState<{ kategori: string; judul: string; chapter: string }>({ kategori: '', judul: '', chapter: '' });
+  const [pages, setPages] = useState<string[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [page, setPage] = useState<'lib' | 'videos'>('lib');
+  const [showSide, setShowSide] = useState(() => localStorage.getItem('pf-side') === '1');
+  const toggleSide = () => setShowSide((v) => { localStorage.setItem('pf-side', v ? '0' : '1'); return !v; });
+  // chapter progress badges change when a video job ends
+  useEffect(() => desktop?.onAgentEvent((ev) => { if (ev.type === 'end') setLibKey((k) => k + 1); }), []);
+  const [cutting, setCutting] = useState(false);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [target, setTarget] = useState<{ chapterDir: string; panels: string; pages: string; existing: number } | null>(null);
+  const [mode, setMode] = useState<'replace' | 'append'>('replace');
+  const [summary, setSummary] = useState<Awaited<ReturnType<typeof datasetSummary>> | null>(null);
+  const [lastSaved, setLastSaved] = useState<string | null>(null);
+
+  const refresh = async () => {
+    if (!desktop) return;
+    const i = await desktop.cutterInfo();
+    setInfo(i);
+    setSummary(await datasetSummary().catch(() => null));
+    return i;
+  };
+  useEffect(() => {
+    refresh().then((i) => { if (i?.last) setMeta((m) => ({ ...m, kategori: i.last.kategori || '' })); });
+  }, []);
+
+  const [openAfterSave, setOpenAfterSave] = useState(() => localStorage.getItem(LS_OPEN) === '1');
+  const movePage = (i: number, d: number) => setPages((p) => {
+    const j = i + d;
+    if (j < 0 || j >= p.length) return p;
+    const n = [...p]; [n[i], n[j]] = [n[j], n[i]]; return n;
+  });
+  const lastChapterDir: string | null = (info?.last as any)?.chapterDir || null;
+
+  // Library position: Panels\<Kategori>\<Judul>; the chapter folder is made automatically on save
+  const [libDir, setLibDir] = useState<string | null>(null);
+  const [videoReq, setVideoReq] = useState<string[] | null>(null);
+  const [libKey, setLibKey] = useState(0);
+  const [listing, setListing] = useState<ExplorerListing | null>(null);
+  const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
+  const [chapterName, setChapterName] = useState('Chapter 1');
+  useEffect(() => {
+    if (libDir || !info) return;
+    desktop!.libraryEnsureDefaults().catch(() => {}).finally(() => {
+      const last = info.lastSaveDir;
+      // open the title of the last save, so the next chapter is ready
+      setLibDir(last ? last.replace(/[\\/][^\\/]+[\\/]?$/, '') : info.panelsRoot);
+    });
+  }, [info]);
+  const titleDir = listing && listing.crumbs.length === 3 ? listing.dir : null;
+  const sepOf = (p: string) => (p.includes('\\') ? '\\' : '/');
+  const cleanName = (n: string) => n.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '');
+  // no title open in the Library: cut first, then pick Kategori / Judul in the save box (new ones are created)
+  const [pick, setPick] = useState({ kategori: '', judul: '' });
+  const [cats, setCats] = useState<string[]>([]);
+  const [titles, setTitles] = useState<string[]>([]);
+  const [pickChapters, setPickChapters] = useState<string[]>([]);
+  const pickTitleDir = !titleDir && info && cleanName(pick.kategori) && cleanName(pick.judul)
+    ? [info.panelsRoot, cleanName(pick.kategori), cleanName(pick.judul)].join(sepOf(info.panelsRoot)) : null;
+  const saveTitleDir = titleDir || pickTitleDir;
+  useEffect(() => {
+    if (!pending || titleDir || !info) return;
+    desktop!.explorerList(info.panelsRoot).then((l) => {
+      const names = l.folders.map((f) => f.name);
+      setCats(names);
+      const here = listing && listing.crumbs.length >= 2 ? listing.crumbs[1].name : '';
+      const onlyTitle = listing && listing.crumbs.length === 2 && listing.folders.length === 1 ? listing.folders[0].name : '';
+      setPick((p) => ({ kategori: p.kategori || here || info.last?.kategori || names[0] || 'Manga', judul: p.judul || onlyTitle }));
+    }).catch(() => {});
+  }, [!!pending, titleDir, info]);
+  useEffect(() => {
+    if (!info || !cleanName(pick.kategori)) { setTitles([]); return; }
+    const dir = [info.panelsRoot, cleanName(pick.kategori)].join(sepOf(info.panelsRoot));
+    desktop!.explorerList(dir).then((l) => setTitles(l.crumbs.length === 2 ? l.folders.map((f) => f.name) : [])).catch(() => setTitles([]));
+  }, [pick.kategori, info]);
+  useEffect(() => {
+    if (!pickTitleDir) { setPickChapters([]); return; }
+    desktop!.explorerList(pickTitleDir).then((l) => setPickChapters(l.crumbs.length === 3 ? l.folders.map((f) => f.name) : [])).catch(() => setPickChapters([]));
+  }, [pickTitleDir]);
+  // next chapter name from the chapters already there ("Chapter 9" -> "Chapter 10")
+  useEffect(() => {
+    if (selectedChapter) { setChapterName(selectedChapter.split(/[\\/]/).pop() || ''); return; }
+    if (!saveTitleDir) return;
+    if (titleDir && !listing) return;
+    const names = (titleDir ? listing!.folders.map((f) => f.name) : pickChapters).sort(natural);
+    const withNum = names.filter((n) => /\d/.test(n));
+    setChapterName(withNum.length ? nextChapterName(withNum[withNum.length - 1]) : 'Chapter 1');
+  }, [saveTitleDir, listing, selectedChapter, pickChapters]);
+  const chapterDir = selectedChapter || (saveTitleDir && chapterName.trim() ? saveTitleDir + sepOf(saveTitleDir) + chapterName.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '') : null);
+  // keep the save target in step
+  useEffect(() => {
+    if (!chapterDir) { setTarget(null); return; }
+    desktop!.inspectFolder(chapterDir).then((t) => { setTarget(t); setMeta(t.meta); setMode(t.existing ? 'append' : 'replace'); }).catch(() => setTarget(null));
+  }, [chapterDir, libKey]);
+
+  const addFiles = async (files: FileList | File[]) => {
+    const list = [...files].sort((a, b) => natural(a.name, b.name));
+    setBusy('Memuat halaman...');
+    try {
+      const out: string[] = [];
+      for (const f of list) {
+        if (f.type === 'application/pdf') out.push(...(await pdfToImages(f)));
+        else if (f.type.startsWith('image/')) out.push(await fileToBase64(f));
+      }
+      setPages((p) => [...p, ...out]);
+      toast.success(`${out.length} halaman ditambahkan`);
+    } catch (e: any) {
+      toast.error('Gagal memuat: ' + (e?.message || e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Ctrl+V: paste a page image copied from the browser or a screenshot tool
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (cutting) return;
+      const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/') || f.type === 'application/pdf');
+      if (!files.length) return;
+      e.preventDefault();
+      addFiles(files);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [cutting]);
+
+  const loadSavedPages = async () => {
+    if (!desktop || !selectedChapter) { toast.info('Klik dulu chapter-nya di Library.'); return; }
+    const t = await desktop.inspectFolder(selectedChapter);
+    const urls = await desktop.loadPages(t.pages);
+    if (!urls.length) { toast.info('Belum ada halaman asli di chapter ini.'); return; }
+    setMeta(t.meta);
+    setPages(urls);
+    toast.success(`${urls.length} halaman asli dimuat`);
+  };
+
+  const fileRef = useRef<HTMLInputElement>(null);
+  const dropRef = useRef<HTMLLabelElement>(null);
+  // "+ Chapter": open the title, next chapter name is filled in, then ask for the pages
+  const addChapter = (dir: string) => {
+    setSelectedChapter(null);
+    setPage('lib');
+    if (dir !== libDir) setLibDir(dir);
+    fileRef.current?.click();
+    setTimeout(() => dropRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 200);
+  };
+  const startCutting = () => {
+    if (!pages.length) { toast.error('Tambahkan halaman dulu.'); return; }
+    setCutting(true);
+  };
+
+  const suggest = async (pageIndex: number) => {
+    const rects = await suggestCutsLocal(pages[pageIndex], meta.kategori);
+    if (!rects.length) toast.info('Belum bisa menebak potongan di halaman ini.');
+    return rects.map((r) => ({ x: r.x, y: r.y, width: r.width, height: r.height }));
+  };
+
+  const onCutDone = async (rectsByPage: Rects, meta: { suggestions: Record<number, { source: SuggestionSource; rects: Rect1000[] }> }) => {
+    setCutting(false);
+    setBusy('Memotong gambar...');
+    try {
+      const ordered = [...rectsByPage].sort((a, b) => a.pageIndex - b.pageIndex);
+      const panels: string[] = [];
+      for (const pg of ordered) for (const r of pg.rects) {
+        const c = await cropImage(pages[pg.pageIndex], r);
+        if (c) panels.push(c);
+      }
+      if (!panels.length) { toast.error('Belum ada kotak potongan.'); return; }
+      const next = { panels, rects: ordered, suggestions: meta.suggestions };
+      setPending(next);
+      // empty chapter: nothing to choose, save straight away (one click less)
+      if (target && !target.existing) { setBusy(null); await save(next); return; }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const save = async (p: typeof pending = pending) => {
+    const pending = p;
+    if (!pending || !target) return;
+    setBusy('Menyimpan...');
+    try {
+      const usedPages = [...new Set(pending.rects.filter((r) => r.rects.length).map((r) => r.pageIndex))].sort((a, b) => a - b);
+      const res = await desktop!.saveCuts({
+        panelsDir: target.panels, pagesDir: target.pages, panels: pending.panels,
+        pages: mode === 'append' ? usedPages.map((i) => pages[i]) : pages, mode,
+        meta: { ...meta, chapterDir: target.chapterDir },
+      });
+      // learn from this cut
+      const n = await recordPageCuts({
+        pages: pending.rects.map((r) => ({
+          pageIndex: r.pageIndex, pageUrl: pages[r.pageIndex], finalRects: r.rects,
+          suggestion: pending.suggestions[r.pageIndex] || null,
+        })),
+        mode: 'full', category: meta.kategori, titleName: meta.judul, chapterName: meta.chapter,
+      });
+      const sum = await datasetSummary();
+      if (n && sum.pages >= 3 && Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10)) {
+        setBusy('Belajar gaya potong...');
+        const prof = await trainCutStyle();
+        toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
+      }
+      const savedTitle = saveTitleDir;
+      toast.success(`${res.written} panel tersimpan`, {
+        description: res.panelsDir, duration: 12000,
+        action: savedTitle ? { label: '+ Chapter berikutnya', onClick: () => addChapter(savedTitle) } : undefined,
+      });
+      setLastSaved(res.panelsDir);
+      if (openAfterSave) desktop!.openDir(res.panelsDir);
+      setPending(null);
+      setTarget(null);
+      setPages([]);
+      setSelectedChapter(null);
+      if (!titleDir && pickTitleDir) { setLibDir(pickTitleDir); setPick({ kategori: pick.kategori, judul: '' }); }
+      setLibKey((k) => k + 1);
+      await refresh();
+    } catch (e: any) {
+      toast.error('Gagal menyimpan: ' + (e?.message || e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const train = async () => {
+    setBusy('Belajar gaya potong...');
+    try {
+      const prof = await trainCutStyle((m) => setBusy(m));
+      toast.success(`Kemiripan dengan potonganmu: ${Math.round(prof.score * 100)}% (sebelum belajar ${Math.round(prof.baselineScore * 100)}%)`);
+      await refresh();
+    } catch (e: any) { toast.error(e?.message || String(e)); } finally { setBusy(null); }
+  };
+
+  const learnFolder = async () => {
+    try {
+      setBusy('Mencocokkan panel dengan halaman...');
+      const r = await learnFromFolders('choose', (m, f) => setBusy(`${Math.round(f * 100)}% · ${m}`));
+      if (!r) return;
+      if (!r.chapters) { toast.error('Tidak ditemukan pasangan panel + halaman asli di folder itu.'); return; }
+      toast.success(`${r.panelsMatched} panel ditemukan di ${r.pages} halaman, ${r.recordsWritten} halaman baru dipelajari.`);
+      if (r.recordsWritten) await train();
+      await refresh();
+    } catch (e: any) { toast.error(e?.message || String(e)); } finally { setBusy(null); }
+  };
+
+  if (!desktop) return <div className="p-10 text-foreground">Aplikasi ini hanya berjalan sebagai aplikasi desktop.</div>;
+
+  if (cutting) {
+    return (
+      <div className="fixed inset-0 bg-black">
+        <ManualPanelSelector images={pages} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" />
+      </div>
+    );
+  }
+
+  const field = 'w-full h-11 rounded-xl bg-foreground/5 border border-border px-3 text-sm outline-none focus:border-blue-500 [color-scheme:dark] [&_option]:bg-[#0b0f1a] [&_option]:text-white';
+  return (
+    <div className="min-h-screen bg-background text-foreground">
+      <Toaster position="top-center" richColors />
+      <header className="flex items-center gap-3 px-6 py-3 border-b border-border/50">
+        <Scissors className="w-6 h-6 text-blue-400" />
+        <h1 className="text-lg font-black tracking-tight">PanelFlow Potong</h1>
+        <nav className="ml-4 flex gap-1 rounded-xl bg-foreground/5 p-1 text-sm">
+          {([['lib', 'Library'], ['videos', 'Video jadi']] as const).map(([k, t]) => (
+            <button key={k} onClick={() => setPage(k)} className={`px-3 py-1 rounded-lg font-semibold ${page === k ? 'bg-blue-600 text-white' : 'text-foreground/60 hover:text-foreground'}`}>{t}</button>
+          ))}
+        </nav>
+        <div className="ml-auto flex items-center gap-2 text-xs text-foreground/50">
+          <span title="Folder utama">{info?.root}</span>
+          <Button size="sm" variant="ghost" onClick={async () => { if (await desktop!.chooseRoot()) refresh(); }}>Ganti</Button>
+          <Button size="sm" variant={showSide ? 'secondary' : 'ghost'} onClick={toggleSide} title="Pintasan, belajar gaya potong, bantuan"><Brain className="w-4 h-4 mr-1" />Bantuan</Button>
+        </div>
+      </header>
+
+      <main className={`w-full px-6 py-5 grid gap-6 ${showSide ? 'lg:grid-cols-[1fr_280px]' : ''}`}>
+        <section className="space-y-5">
+          <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
+          {page === 'videos' && <VideosView />}
+          <div className={page === 'videos' ? 'hidden' : 'space-y-5'}>
+          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
+
+          {titleDir ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">
+              <span className="text-foreground/60">{selectedChapter ? 'Potong ulang / tambah ke' : 'Chapter baru'}:</span>
+              {selectedChapter
+                ? <b>{chapterName}</b>
+                : <input value={chapterName} onChange={(e) => setChapterName(e.target.value)} className="h-9 w-40 px-3 rounded-lg bg-background border border-border text-sm outline-none focus:border-blue-500" />}
+              <span className="text-xs text-foreground/45">{selectedChapter ? '(klik kartunya lagi untuk batal)' : 'folder dibuat otomatis saat disimpan'}</span>
+              {target && target.existing > 0 && <span className="text-xs text-amber-400">sudah ada {target.existing} panel</span>}
+              <div className="ml-auto"><VoicePicker titleDir={titleDir} /></div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-border px-4 py-3 text-sm text-foreground/50">Masukkan halaman lalu klik <b>Mulai Potong</b>. Judul dan chapter tujuan dipilih saat menyimpan (atau buka dulu judulnya di Library di atas).</div>
+          )}
+
+          <label ref={dropRef}
+            className="block rounded-2xl border-2 border-dashed border-border hover:border-blue-500/60 p-5 text-center cursor-pointer transition-colors"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}
+          >
+            <input ref={fileRef} type="file" multiple accept="image/*,application/pdf" className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
+            <Upload className="w-6 h-6 mx-auto mb-2 text-foreground/40" />
+            <div className="font-bold">Tarik halaman komik ke sini, atau klik untuk memilih</div>
+            <div className="text-xs text-foreground/50 mt-1">Gambar (PNG/JPG/WEBP) atau PDF. Urutan mengikuti nama file. Bisa juga tempel gambar dengan Ctrl+V.</div>
+          </label>
+
+          {pages.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-sm">
+                <b>{pages.length} halaman</b>
+                <Button size="sm" variant="ghost" onClick={() => setPages([])}><RotateCcw className="w-3.5 h-3.5 mr-1" />Kosongkan</Button>
+              </div>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3">
+                {pages.map((p, i) => (
+                  <div key={i} className="relative group rounded-xl border border-border/50 overflow-hidden bg-foreground/5">
+                    <img src={p} className="w-full h-40 object-cover object-top" />
+                    <div className="absolute top-1 left-1 text-[10px] font-bold bg-black/70 text-white rounded px-1.5">{i + 1}</div>
+                    <div className="absolute inset-x-0 bottom-0 flex justify-between bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <button className="px-2 py-1 text-white text-xs disabled:opacity-30" disabled={i === 0} onClick={() => movePage(i, -1)} title="Geser ke kiri">◀</button>
+                      <button className="px-2 py-1 text-red-300 text-xs" onClick={() => setPages((ps) => ps.filter((_, j) => j !== i))} title="Hapus halaman ini">✕</button>
+                      <button className="px-2 py-1 text-white text-xs disabled:opacity-30" disabled={i === pages.length - 1} onClick={() => movePage(i, 1)} title="Geser ke kanan">▶</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-3">
+            <Button disabled={!!busy || !pages.length} onClick={startCutting} className="h-12 px-8 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold">
+              <Scissors className="w-4 h-4 mr-2" />Mulai Potong
+            </Button>
+            <Button variant="outline" disabled={!!busy || !selectedChapter} onClick={loadSavedPages} className="h-12 rounded-2xl" title="Muat halaman asli chapter yang dipilih di Library, untuk dipotong ulang">
+              <FolderInput className="w-4 h-4 mr-2" />Muat halaman tersimpan
+            </Button>
+            {lastSaved && <Button variant="ghost" className="h-12" onClick={() => desktop!.openDir(lastSaved)}><FolderOpen className="w-4 h-4 mr-2" />Buka hasil terakhir</Button>}
+          </div>
+
+          {pending && (
+            <div className="rounded-2xl border border-blue-500/40 bg-blue-500/5 p-5 space-y-3">
+              <div className="font-bold flex items-center gap-2"><Save className="w-4 h-4" />Simpan {pending.panels.length} panel</div>
+              {!titleDir && !selectedChapter && (
+                <div className="grid sm:grid-cols-3 gap-2 text-sm">
+                  <label className="space-y-1"><span className="text-xs text-foreground/50">Kategori</span>
+                    <input list="pf-cats" value={pick.kategori} onChange={(e) => setPick({ kategori: e.target.value, judul: '' })} className={field} placeholder="Manga / Manhwa / Manhua" />
+                    <datalist id="pf-cats">{cats.map((c) => <option key={c} value={c} />)}</datalist>
+                  </label>
+                  <label className="space-y-1"><span className="text-xs text-foreground/50">Judul</span>
+                    <input list="pf-titles" value={pick.judul} onChange={(e) => setPick((p) => ({ ...p, judul: e.target.value }))} className={field} placeholder="pilih atau ketik judul baru" autoFocus />
+                    <datalist id="pf-titles">{titles.map((c) => <option key={c} value={c} />)}</datalist>
+                  </label>
+                  <label className="space-y-1"><span className="text-xs text-foreground/50">Chapter</span>
+                    <input value={chapterName} onChange={(e) => setChapterName(e.target.value)} className={field} />
+                  </label>
+                </div>
+              )}
+              {target ? (
+                <div className="text-xs space-y-1">
+                  <div className="text-foreground/50">Ke chapter:</div>
+                  <div className="font-mono break-all">{target.chapterDir}</div>
+                  <div className="text-foreground/50">Panel masuk ke <span className="font-mono">Potongan</span>, strip panjang aslinya ke <span className="font-mono">Asli</span> (dipakai AI untuk memahami cerita).</div>
+                </div>
+              ) : (
+                <div className="text-xs text-amber-400">Isi judul dan chapter di atas, lalu klik Simpan. Folder yang belum ada dibuat otomatis.</div>
+              )}
+              {target && target.existing > 0 && (
+                <div className="flex gap-4 text-xs">
+                  <label className="flex items-center gap-1.5"><input type="radio" checked={mode === 'append'} onChange={() => setMode('append')} />Tambahkan setelah {target.existing} panel yang ada</label>
+                  <label className="flex items-center gap-1.5"><input type="radio" checked={mode === 'replace'} onChange={() => setMode('replace')} />Ganti semua panel lama</label>
+                </div>
+              )}
+              <div className="flex gap-2">
+                <Button onClick={() => save()} disabled={!!busy || !target} className="bg-blue-600 hover:bg-blue-700 text-white">Simpan</Button>
+                <Button variant="ghost" onClick={() => { setPending(null); setCutting(true); }}>Kembali memotong</Button>
+              </div>
+            </div>
+          )}
+
+          <label className="flex items-center gap-2 text-xs text-foreground/60">
+            <input type="checkbox" checked={openAfterSave} onChange={(e) => { setOpenAfterSave(e.target.checked); localStorage.setItem(LS_OPEN, e.target.checked ? '1' : '0'); }} />
+            Buka folder hasil setelah menyimpan
+          </label>
+
+          </div>
+          {busy && <div className="text-sm text-blue-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />{busy}</div>}
+        </section>
+
+        {showSide && <aside className="space-y-3 text-[13px]">
+          <div className="rounded-2xl border border-border/50 p-5 space-y-3 text-sm">
+            <div className="font-bold flex items-center gap-2"><Brain className="w-4 h-4 text-emerald-400" />Belajar gaya potong</div>
+            <div className="text-xs text-foreground/60 leading-relaxed">
+              Setiap kali menyimpan, aplikasi belajar cara kamu memotong. Tombol <b>Gaya Saya</b> di layar potong memakai hasilnya.
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-center">
+              <div className="rounded-xl bg-foreground/5 p-2"><div className="text-[10px] text-foreground/40">Halaman</div><div className="text-lg font-bold">{summary?.pages ?? 0}</div></div>
+              <div className="rounded-xl bg-foreground/5 p-2"><div className="text-[10px] text-foreground/40">Saran tepat</div><div className="text-lg font-bold">{summary?.suggestionAccuracy == null ? '–' : `${Math.round(summary.suggestionAccuracy * 100)}%`}</div></div>
+            </div>
+            <Button size="sm" variant="outline" className="w-full" disabled={!!busy || !summary?.pages} onClick={train}>Latih sekarang</Button>
+            <Button size="sm" variant="outline" className="w-full" disabled={!!busy} onClick={learnFolder} title="Folder berisi halaman asli + panel yang sudah kamu potong">Belajar dari folder...</Button>
+          </div>
+          <div className="rounded-2xl border border-border/50 p-5 text-xs text-foreground/60 leading-relaxed space-y-1">
+            <div className="font-bold text-foreground mb-1">Pintasan di layar potong</div>
+            <div><b>Ctrl+Z</b> batal · <b>Ctrl+Y</b> ulangi</div>
+            <div><b>Enter</b> / <b>→</b> halaman berikutnya · <b>←</b> sebelumnya</div>
+            <div><b>✕</b> atau pilih kotak + <b>Delete</b> hapus kotak · <b>G</b> potong Gaya Saya</div>
+            <div><b>Roda mouse</b> gulir · <b>Spasi</b>+geser pindah · <b>Ctrl</b>+roda zoom</div>
+            <div><b>+</b> / <b>-</b> zoom · <b>0</b> ukuran awal</div>
+            <div className="pt-1 font-bold text-foreground">Di Library</div>
+            <div>Centang kotak di kartu, atau <b>Ctrl</b>/<b>Shift</b>+klik, untuk memilih banyak. Lalu <b>Buat video</b> atau <b>Hapus</b>.</div>
+          </div>
+          <div className="rounded-2xl border border-border/50 p-5 text-xs text-foreground/60 leading-relaxed space-y-2">
+            <div className="font-bold text-foreground">Setelah dipotong</div>
+            <div>Pilih chapter di Library lalu klik <b>Buat video</b>: Claude di laptop ini menulis naskah, membuat suara dan video. Bisa juga lewat chat. Contoh: "buat naskah {meta.kategori && meta.judul ? `${meta.kategori}/${meta.judul}/${meta.chapter}` : 'Manhwa/Judul/Chapter 1'}" lalu "buat video".</div>
+          </div>
+        </aside>}
+      </main>
+    </div>
+  );
+}

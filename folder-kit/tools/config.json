@@ -1,0 +1,24 @@
+{
+  "voiceStudio": {
+    "baseUrl": "http://127.0.0.1:3900/v1",
+    "exePath": "C:\\Program Files\\VoiceStudio\\VoiceStudio.exe",
+    "voice": "ca715c94",
+    "model": "",
+    "speed": 1
+  },
+  "video": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "quality": "High",
+    "transition": 0.5,
+    "motion": true,
+    "subtitles": true,
+    "titleCards": true,
+    "minPanelSeconds": 2.5,
+    "music": "",
+    "musicVolume": 0.15
+  },
+  "ffmpeg": "",
+  "font": ""
+}

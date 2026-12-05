@@ -1,5 +1,6 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import type { Project } from '../types';
+import { desktop } from './desktop';
 
 const DB_NAME = 'panelflow_db';
 const DB_VERSION = 1;
@@ -16,11 +17,14 @@ async function getDB(): Promise<IDBPDatabase> {
 }
 
 export async function saveProjectToDB(project: Project): Promise<void> {
+  // Desktop app: save to Documents/PanelFlow/project (images as real files)
+  if (desktop) { await desktop.saveProject(project); return; }
   const db = await getDB();
   await db.put('projects', project, PROJECT_KEY);
 }
 
 export async function loadProjectFromDB(): Promise<Project | null> {
+  if (desktop) return desktop.loadProject();
   const db = await getDB();
   return (await db.get('projects', PROJECT_KEY)) ?? null;
 }

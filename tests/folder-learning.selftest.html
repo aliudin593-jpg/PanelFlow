@@ -1,0 +1,65 @@
+<!doctype html>
+<!--
+  Self-test for "learn from folders": makes pages, cuts panels from them (some
+  saved as JPEG, one resized), then checks every panel is found at its box.
+  Run: npx vite --port 5199  then open /tests/folder-learning.selftest.html
+-->
+<html><body><pre id="out">running</pre>
+<script type="module">
+import { matchChapter } from '/src/services/folderLearning.ts';
+import { iou } from '/src/services/cutLearning.ts';
+const out = document.getElementById('out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+function rnd(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+function makePage(seed, W, H) {
+  const r = rnd(seed + 7), c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  const boxes = []; let y = 30;
+  while (y < H - 200) {
+    const h = Math.floor(150 + r() * 250); if (y + h > H - 30) break;
+    if (r() > 0.5) { boxes.push([30, y, W - 60, h]); }
+    else { const s = Math.floor((W - 84) * (0.35 + r() * 0.3)); boxes.push([54 + s, y, W - 84 - s, h]); boxes.push([30, y, s, h]); }
+    y += h + 24;
+  }
+  for (const [x, yy, w, h] of boxes) {
+    g.fillStyle = `hsl(${Math.floor(r() * 360)},25%,${45 + r() * 30}%)`; g.fillRect(x, yy, w, h);
+    g.strokeStyle = '#000'; g.lineWidth = 3; g.strokeRect(x + 1, yy + 1, w - 2, h - 2);
+    for (let i = 0; i < 60; i++) { g.fillStyle = r() > 0.5 ? '#222' : '#eee'; g.fillRect(x + r() * (w - 20), yy + r() * (h - 20), 5 + r() * 25, 5 + r() * 25); }
+  }
+  return { canvas: c, boxes };
+}
+function crop(src, [x, y, w, h], pad, scale = 1, type = 'image/png') {
+  const W = src.width, H = src.height;
+  const x0 = Math.max(0, x - pad), y0 = Math.max(0, y - pad), x1 = Math.min(W, x + w + pad), y1 = Math.min(H, y + h + pad);
+  const c = document.createElement('canvas'); c.width = Math.round((x1 - x0) * scale); c.height = Math.round((y1 - y0) * scale);
+  c.getContext('2d').drawImage(src, x0, y0, x1 - x0, y1 - y0, 0, 0, c.width, c.height);
+  return { url: c.toDataURL(type, 0.85), box: { x: x0 / W, y: y0 / H, w: (x1 - x0) / W, h: (y1 - y0) / H } };
+}
+try {
+  const files = new Map(); const pages = [], panels = [], truth = [];
+  const sizes = [[800, 1200], [800, 1200], [720, 3600], [800, 1200]];
+  sizes.forEach(([W, H], p) => {
+    const { canvas, boxes } = makePage(p * 31 + 3, W, H);
+    files.set(`page-${p}`, canvas.toDataURL('image/jpeg', 0.9)); pages.push(`page-${p}`);
+    boxes.forEach((b, i) => {
+      const full = b[2] > W * 0.8;
+      const { url, box } = crop(canvas, b, 12, p === 1 && full && i === 0 ? 0.5 : 1, i % 2 ? 'image/jpeg' : 'image/png');
+      const name = `panel-${p}-${i}`; files.set(name, url); panels.push(name); truth.push({ page: p, box });
+    });
+  });
+  // a panel that is not on any page must be reported unmatched
+  files.set('stray', makePage(999, 400, 300).canvas.toDataURL()); panels.push('stray');
+  const t0 = performance.now();
+  const r = await matchChapter({ dir: 'x', panels, pages, titleName: 'T', chapterName: 'C' }, async (f) => files.get(f));
+  log('time ms', Math.round(performance.now() - t0), 'panels', panels.length, 'matched', r.matched, 'unmatched', r.unmatched.join(','));
+  let ok = 0, n = 0, worst = 1;
+  for (const rec of r.records) for (const b of rec.boxes) {
+    const cands = truth.filter((t) => t.page === rec.pageIndex);
+    const best = Math.max(...cands.map((t) => iou({ ...t.box, order: 0 }, b)));
+    n++; worst = Math.min(worst, best); if (best > 0.9) ok++;
+  }
+  log('boxes', n, 'IoU>0.9', ok, 'worst IoU', worst.toFixed(3));
+  const pass = r.matched === truth.length && r.unmatched.length === 1 && r.unmatched[0] === 'stray' && ok === n;
+  log('RESULT ' + (pass ? 'PASS' : 'FAIL'));
+} catch (e) { log('RESULT FAIL', e.stack); }
+</script></body></html>

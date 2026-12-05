@@ -41,7 +41,11 @@ import {
   Smartphone,
   Video,
   FolderDown,
-  FolderUp
+  FolderUp,
+  Brain,
+  Wand2,
+  FolderOpen,
+  BookOpen,
 } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
 import { toast, Toaster } from 'sonner';
@@ -67,7 +71,25 @@ import {
 
 import { Project, Panel, ComicChapter, Title, Category } from './types';
 import { fileToBase64, cropImage } from './services/imageProcessing';
-import { detectPanels, generatePanelScripts, generateSpeech, generateSocialMetadata } from './services/gemini';
+import { generateChapterScripts } from './services/scriptWriter';
+import { codexToText, parseCodexText } from './services/storyMemory';
+import { learnFromFolders, type FolderLearnResult } from './services/folderLearning';
+import { detectPanels, detectPanelsInMyStyle } from './services/gemini';
+import { generatePanelScripts, generateSocialMetadata, generateSpeech, ttsVoiceKey, resetUsage, getUsage, loadAiSettings, DEFAULT_AI_SETTINGS, type AiSettings } from './services/ai';
+import { AiSettingsForm } from './components/AiSettingsForm';
+import { desktop } from './services/desktop';
+import { renderPanelFrame, renderTitleCard } from './services/frameRenderer';
+import {
+  recordPageCuts,
+  suggestCutsLocal,
+  getFewShotExamples,
+  getStyleProfile,
+  trainCutStyle,
+  datasetSummary,
+  type SuggestionSource,
+  type Rect1000,
+  type StyleProfile,
+} from './services/cutLearning';
 import { saveProjectToDB, loadProjectFromDB, exportProjectAsZip, importProjectFromZip } from './services/storage';
 
 import {
@@ -167,9 +189,28 @@ export default function App() {
         }
       } catch (e) {
         console.error('Failed to load draft', e);
+      } finally {
+        draftLoadedRef.current = true;
       }
     })();
   }, []);
+
+  // AI provider + API keys (saved encrypted on desktop, localStorage on web);
+  // desktop app also autosaves the project to disk
+  const draftLoadedRef = useRef(false);
+  const [aiSettings, setAiSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
+  const [aiSettingsLoaded, setAiSettingsLoaded] = useState(false);
+  const [isAiSettingsOpen, setIsAiSettingsOpen] = useState(false);
+  useEffect(() => {
+    loadAiSettings().then(s => { setAiSettings(s); setAiSettingsLoaded(true); }).catch(() => setAiSettingsLoaded(true));
+  }, []);
+  useEffect(() => {
+    if (!desktop || !draftLoadedRef.current) return;
+    const t = setTimeout(() => {
+      saveProjectToDB(project).catch(e => console.error('Autosave failed', e));
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [project]);
 
   const saveDraft = async () => {
     try {
@@ -250,7 +291,7 @@ export default function App() {
   const isPlayingRef = useRef(false);
   const [isExtendDialogOpen, setIsExtendDialogOpen] = useState(false);
   const [editingPanelId, setEditingPanelId] = useState<string | null>(null);
-  const [manualSelectionData, setManualSelectionData] = useState<{ chapterId: string; pageUrls: string[]; initialPageIndex: number; appendMode?: boolean; singlePanelMode?: boolean; initialRects?: {pageIndex: number, rects: any[]}[] } | null>(null);
+  const [manualSelectionData, setManualSelectionData] = useState<{ chapterId: string; pageUrls: string[]; initialPageIndex: number; appendMode?: boolean; singlePanelMode?: boolean; initialRects?: {pageIndex: number, rects: any[]}[]; styleSuggestions?: Record<number, { source: SuggestionSource; rects: Rect1000[] }> } | null>(null);
   const [isManualSelectorOpen, setIsManualSelectorOpen] = useState(false);
   const [isAddTitleDialogOpen, setIsAddTitleDialogOpen] = useState(false);
   const [isRenameChapterDialogOpen, setIsRenameChapterDialogOpen] = useState(false);
@@ -265,6 +306,146 @@ export default function App() {
   const [newTitleName, setNewTitleName] = useState('');
   const [autoDetectEnabled, setAutoDetectEnabled] = useState(true);
   const [exportProgress, setExportProgress] = useState(0);
+
+  // "Belajar Gaya Potong" (learn my cutting style) dialog
+  const [isLearnOpen, setIsLearnOpen] = useState(false);
+  // story codex editor (per title)
+  const [codexDraft, setCodexDraft] = useState<{ titleId: string; text: string } | null>(null);
+  const openCodex = () => {
+    const ch = project.chapters.find(c => c.id === project.currentChapterId);
+    const title = ch ? project.titles.find(t => t.id === ch.titleId) : project.titles.find(t => t.id === currentTitleId);
+    if (!title) { toast.error('Pilih judul dulu.'); return; }
+    setCodexDraft({ titleId: title.id, text: codexToText(title.codex, title.name) });
+  };
+  const saveCodex = () => {
+    if (!codexDraft) return;
+    const parsed = parseCodexText(codexDraft.text);
+    setProject(prev => ({ ...prev, titles: prev.titles.map(t => t.id === codexDraft.titleId ? { ...t, codex: { ...parsed, updatedAt: Date.now() } } : t) }));
+    toast.success(`Codex disimpan: ${parsed.entries.length} nama`);
+    setCodexDraft(null);
+  };
+  const [learnSummary, setLearnSummary] = useState<Awaited<ReturnType<typeof datasetSummary>> | null>(null);
+  const [learnProfile, setLearnProfile] = useState<StyleProfile | null>(null);
+  const [learnStatus, setLearnStatus] = useState<string | null>(null);
+  const refreshLearn = async () => {
+    const [sum, prof] = await Promise.all([datasetSummary(), getStyleProfile()]);
+    setLearnSummary(sum);
+    setLearnProfile(prof);
+  };
+  const openLearn = () => { setIsLearnOpen(true); refreshLearn().catch(e => toast.error(String(e?.message || e))); };
+  const runTraining = async () => {
+    try {
+      setLearnStatus('Memulai...');
+      const prof = await trainCutStyle((msg) => setLearnStatus(msg));
+      setLearnProfile(prof);
+      toast.success(`Gaya potong dipelajari: kemiripan ${(prof.score * 100).toFixed(0)}%`);
+      await refreshLearn();
+    } catch (e: any) {
+      toast.error(e?.message || String(e));
+    } finally {
+      setLearnStatus(null);
+    }
+  };
+
+  const [folderLearnReport, setFolderLearnReport] = useState<FolderLearnResult | null>(null);
+  const runFolderLearning = async (which: 'data' | 'choose') => {
+    try {
+      setLearnStatus('Mencari folder panel + halaman...');
+      const r = await learnFromFolders(which, (msg, frac) => setLearnStatus(`${Math.round(frac * 100)}% · ${msg}`));
+      if (!r) return;
+      setFolderLearnReport(r);
+      if (!r.chapters) {
+        toast.error('Tidak ditemukan pasangan panel + halaman asli di folder itu.');
+        return;
+      }
+      toast.success(`${r.panelsMatched} panel ditemukan di ${r.pages} halaman (${r.recordsWritten} halaman baru).`);
+      if (r.recordsWritten > 0) {
+        setLearnStatus('Melatih ulang...');
+        const prof = await trainCutStyle((msg) => setLearnStatus(msg));
+        setLearnProfile(prof);
+        toast.success(`Gaya potong dipelajari: kemiripan ${(prof.score * 100).toFixed(0)}%`);
+      }
+      await refreshLearn();
+    } catch (e: any) {
+      toast.error(e?.message || String(e));
+    } finally {
+      setLearnStatus(null);
+    }
+  };
+
+  const chapterMeta = (chapterId: string) => {
+    const chapter = project.chapters.find(c => c.id === chapterId);
+    const title = chapter ? project.titles.find(t => t.id === chapter.titleId) : undefined;
+    const category = title ? project.categories.find(c => c.id === title.categoryId) : undefined;
+    return { chapter, titleName: title?.name, category: category?.name as string | undefined };
+  };
+
+  // Cut every page the way Dicky cuts (learned profile), then open the editor
+  // so he only fixes mistakes. His fixes are recorded as new training data.
+  const cutChapterInMyStyle = async (chapter: ComicChapter) => {
+    setIsProcessing(true);
+    try {
+      const { category } = chapterMeta(chapter.id);
+      const profile = await getStyleProfile();
+      if (!profile) toast.info('Belum ada gaya yang dilatih, memakai pengaturan bawaan. Buka "Belajar Gaya Potong" untuk melatih.');
+      const iou = (a: Rect1000, b: Rect1000) => {
+        const ix = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+        const iy = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+        return (ix * iy) / (a.width * a.height + b.width * b.height - ix * iy || 1);
+      };
+      const initialRects: { pageIndex: number; rects: Rect1000[] }[] = [];
+      const styleSuggestions: Record<number, { source: SuggestionSource; rects: Rect1000[] }> = {};
+      for (let pageIndex = 0; pageIndex < chapter.pages.length; pageIndex++) {
+        const pageUrl = chapter.pages[pageIndex];
+        const rects = await suggestCutsLocal(pageUrl, category);
+        styleSuggestions[pageIndex] = { source: 'local-style', rects };
+        // keep ids of existing panels so their script/audio survive
+        const existing = chapter.panels.filter(p => p.fullPageUrl === pageUrl).map(p => ({ ...p.rect, id: p.id }));
+        initialRects.push({
+          pageIndex,
+          rects: rects.map(r => {
+            let best = -1, bestIou = 0.5;
+            existing.forEach((o, i) => { const v = iou(r, o); if (v > bestIou) { bestIou = v; best = i; } });
+            if (best < 0) return { ...r };
+            const id = existing[best].id;
+            existing.splice(best, 1);
+            return { ...r, id };
+          })
+        });
+      }
+      setManualSelectionData({ chapterId: chapter.id, pageUrls: chapter.pages, initialPageIndex: 0, initialRects, styleSuggestions });
+      setIsManualSelectorOpen(true);
+      toast.success('Potongan gaya kamu siap. Periksa dan perbaiki, lalu Finish.');
+    } catch (e: any) {
+      toast.error('Gagal memotong otomatis: ' + (e?.message || e));
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Called by the manual editor's "Gaya Saya" / "AI + Contoh Saya" buttons
+  const suggestCutsForPage = async (pageIndex: number, source: 'local-style' | 'gemini-style') => {
+    if (!manualSelectionData) return [];
+    const pageUrl = manualSelectionData.pageUrls[pageIndex];
+    const { category } = chapterMeta(manualSelectionData.chapterId);
+    try {
+      if (source === 'local-style') {
+        const rects = await suggestCutsLocal(pageUrl, category);
+        if (!rects.length) toast.info('Tidak menemukan panel di halaman ini.');
+        return rects;
+      }
+      const examples = await getFewShotExamples(category, 3);
+      if (!examples.length) toast.info('Belum ada contoh potongan kamu, AI memotong tanpa contoh.');
+      const profile = await getStyleProfile();
+      const p = profile && ((category && profile.params[category]) || profile.params['*']);
+      const notes = p ? `Reading direction: ${p.readingDirection}. Typical extra margin around panel art (fraction of page width): top ${p.pad.top.toFixed(3)}, right ${p.pad.right.toFixed(3)}, bottom ${p.pad.bottom.toFixed(3)}, left ${p.pad.left.toFixed(3)}. Ignores pieces shorter than ${(p.minPanel * 100).toFixed(0)}% of page width.` : '';
+      const rects = examples.length ? await detectPanelsInMyStyle(pageUrl, examples, notes) : await detectPanels(pageUrl);
+      return rects.map((r: Rect1000) => ({ x: r.x, y: r.y, width: r.width, height: r.height }));
+    } catch (e: any) {
+      toast.error('Saran potongan gagal: ' + (e?.message || e));
+      return [];
+    }
+  };
 
   const processChapter = async (chapter: ComicChapter, mode: 'auto' | 'manual') => {
     if (mode === 'manual') {
@@ -622,7 +803,10 @@ export default function App() {
     });
   };
 
-  const handleManualSelectionComplete = async (rectsByPage: { pageIndex: number; rects: { x: number; y: number; width: number; height: number, id?: string }[] }[]) => {
+  const handleManualSelectionComplete = async (
+    rectsByPage: { pageIndex: number; rects: { x: number; y: number; width: number; height: number, id?: string }[] }[],
+    meta?: { suggestions: Record<number, { source: SuggestionSource; rects: Rect1000[] }> }
+  ) => {
     if (!manualSelectionData) return;
     setIsProcessing(true);
     try {
@@ -678,12 +862,9 @@ export default function App() {
         }
       }
 
-      // Existing chapter update
-      setProject(prev => ({
-        ...prev,
-        chapters: prev.chapters.map(c => {
-          if (c.id === manualSelectionData.chapterId) {
-            let updatedPanels;
+      // Work out the chapter's new panel list from the current snapshot
+      const computeUpdatedPanels = (c: ComicChapter) => {
+            let updatedPanels: Panel[];
             if (manualSelectionData.appendMode) {
                 // Keep all old panels strictly, just append new ones. 
                 // Any newly drawn rects (lacking IDs) get added.
@@ -704,11 +885,50 @@ export default function App() {
                 updatedPanels = newPanelsList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
                 updatedPanels = updatedPanels.map((p, i) => ({...p, order: i}));
             }
-            return { ...c, panels: updatedPanels };
-          }
-          return c;
-        })
+            return updatedPanels;
+      };
+
+      const finalPanels = existingChapter ? computeUpdatedPanels(existingChapter) : newPanelsList;
+      setProject(prev => ({
+        ...prev,
+        chapters: prev.chapters.map(c => c.id === manualSelectionData.chapterId ? { ...c, panels: finalPanels } : c)
       }));
+
+      // Record how Dicky cut each page he touched -> training data for "learn my cutting style"
+      try {
+        const { titleName, category, chapter } = chapterMeta(manualSelectionData.chapterId);
+        const touchedPages = [...new Set(rectsByPage.map(r => r.pageIndex))];
+        const pages = touchedPages.map(pageIndex => {
+          const pageUrl = manualSelectionData.pageUrls[pageIndex];
+          const before = (existingChapter?.panels || []).filter(p => p.fullPageUrl === pageUrl).sort((a, b) => a.order - b.order);
+          return {
+            pageIndex,
+            pageUrl,
+            finalRects: finalPanels.filter(p => p.fullPageUrl === pageUrl).sort((a, b) => a.order - b.order).map(p => p.rect),
+            beforeRects: before.map(p => p.rect),
+            suggestion: meta?.suggestions[pageIndex] || manualSelectionData.styleSuggestions?.[pageIndex] || null,
+          };
+        }).filter(pg => pg.finalRects.length || pg.beforeRects.length || pg.suggestion);
+        if (pages.length) {
+          recordPageCuts({
+            pages,
+            mode: manualSelectionData.appendMode ? 'append' : manualSelectionData.singlePanelMode ? 'single' : 'full',
+            category,
+            titleName,
+            chapterName: chapter?.name,
+            chapterId: manualSelectionData.chapterId,
+          }).then(async () => {
+            // retrain quietly once enough new pages have been cut since the last training
+            const [sum, prof] = await Promise.all([datasetSummary(), getStyleProfile()]);
+            if (sum.pages >= 5 && (!prof || sum.pages - prof.pagesUsed >= 10)) {
+              const p = await trainCutStyle();
+              toast.success(`Gaya potong kamu diperbarui (${p.pagesUsed} halaman, kemiripan ${Math.round(p.score * 100)}%)`);
+            }
+          }).catch(e => console.error('Failed to record cuts', e));
+        }
+      } catch (e) {
+        console.error('Failed to record cuts', e);
+      }
       
       if (manualSelectionData.appendMode) {
           toast.success(`Added new panels manually!`);
@@ -724,47 +944,56 @@ export default function App() {
       setIsProcessing(false);
     }
   };
-  const buildGlobalContext = () => {
-    return project.chapters.map(c => 
+  const buildGlobalContext = (titleId?: string) => {
+    return project.chapters.filter(c => !titleId || c.titleId === titleId).map(c => 
       `[Chapter: ${c.name}]\n` + 
       c.panels.filter(pan => pan.context?.trim()).map(pan => `- ${pan.context}`).join('\n')
     ).filter(c => c.includes('- ')).join('\n\n');
+  };
+
+  /**
+   * Narrate panels from the ORIGINAL pages (balloons outside the cut are kept),
+   * remembering names per title in the codex. Saves scripts, dialogue and codex.
+   */
+  const setScriptProgress = (m: string | null) => { if (m) toast.loading(m, { id: 'scripts' }); else toast.dismiss('scripts'); };
+
+  const writeScripts = async (chapter: ComicChapter, todo: Panel[]) => {
+    const title = project.titles.find(t => t.id === chapter.titleId);
+    const ordered = [...chapter.panels].sort((a, b) => a.order - b.order);
+    const firstTodo = ordered.findIndex(p => p.id === todo[0]?.id);
+    const previousScripts = ordered.slice(0, Math.max(0, firstTodo)).map(p => p.script).filter(s => s?.trim()).slice(-3);
+    const { scripts, codex } = await generateChapterScripts({
+      panels: todo.map(p => ({ id: p.id, imageUrl: p.imageUrl, pageUrl: p.fullPageUrl, rect: p.rect, context: p.context, scriptLength: p.scriptLength })),
+      language: project.settings.language,
+      scriptLength: project.settings.scriptLength || 'Normal',
+      codex: title?.codex,
+      chapterName: chapter.name,
+      lore: buildGlobalContext(chapter.titleId),
+      previousScripts,
+      onProgress: (done, total) => setScriptProgress(`Membaca halaman ${Math.min(done + 1, total)}/${total}`),
+    });
+    setProject(prev => ({
+      ...prev,
+      titles: prev.titles.map(t => t.id === chapter.titleId ? { ...t, codex } : t),
+      chapters: prev.chapters.map(c => c.id !== chapter.id ? c : {
+        ...c,
+        panels: c.panels.map(p => {
+          const r = scripts.find(s => s.id === p.id);
+          return r ? { ...p, script: r.script, dialogue: r.dialogue || p.dialogue } : p;
+        }),
+      }),
+    }));
+    return scripts.length;
   };
 
   const handleBulkScript = async () => {
     if (!currentChapter || selectedPanelIds.size === 0) return;
     setIsProcessing(true);
     try {
-      const selectedPanels = currentChapter.panels.filter(p => selectedPanelIds.has(p.id));
-      console.log("Generating scripts for panels:", selectedPanels.map(p => p.id));
-      
-      const globalContext = buildGlobalContext();
-
-      const scripts = await generatePanelScripts(
-        selectedPanels.map((p) => ({ id: p.id, imageUrl: p.imageUrl, dialogue: p.dialogue, context: p.context, scriptLength: p.scriptLength })),
-        project.settings.language,
-        globalContext,
-        project.settings.scriptLength
-      );
-      console.log("Received scripts:", scripts);
-      
-      setProject(prev => ({
-        ...prev,
-        chapters: prev.chapters.map(c => {
-          if (c.id === currentChapter.id) {
-            return {
-              ...c,
-              panels: c.panels.map(p => {
-                // Try to find by ID first, then by index if necessary (though service should return IDs)
-                const scriptObj = scripts.find((s: any) => s.id === p.id);
-                return scriptObj ? { ...p, script: scriptObj.script } : p;
-              })
-            };
-          }
-          return c;
-        })
-      }));
-      toast.success('Scripts generated for selected panels!');
+      const selectedPanels = [...currentChapter.panels].sort((a, b) => a.order - b.order).filter(p => selectedPanelIds.has(p.id));
+      resetUsage();
+      const n = await writeScripts(currentChapter, selectedPanels);
+      toast.success(`Naskah dibuat untuk ${n} panel${(() => { const u = getUsage(); return u.input + u.output ? ` (${(u.input + u.output).toLocaleString()} token)` : ''; })()}`);
       setSelectedPanelIds(new Set());
     } catch (error: any) {
       console.error("Bulk script error:", error?.message || error);
@@ -772,9 +1001,11 @@ export default function App() {
          toast.error("API Quota Exhausted. Please wait a few minutes before trying again.", { duration: 5000 });
       } else {
          toast.error(`Failed to generate scripts: ${error?.message || 'Unknown error'}`);
+         if (/api key|authentication|401/i.test(error?.message || '')) setIsAiSettingsOpen(true);
       }
     } finally {
       setIsProcessing(false);
+      setScriptProgress(null);
     }
   };
 
@@ -790,6 +1021,7 @@ export default function App() {
     }
     setIsProcessing(true);
     try {
+      resetUsage();
       const metadata = await generateSocialMetadata(scripts, project.settings.language);
       setProject(prev => ({
         ...prev,
@@ -797,7 +1029,7 @@ export default function App() {
           c.id === currentChapter.id ? { ...c, socialMetadata: metadata } : c
         )
       }));
-      toast.success("Social media metadata generated!");
+      toast.success(`Metadata dibuat${(() => { const u = getUsage(); return u.input + u.output ? ` (${(u.input + u.output).toLocaleString()} token)` : ''; })()}`);
     } catch (error: any) {
       console.error("Metadata generation error:", error);
       if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
@@ -816,44 +1048,186 @@ export default function App() {
     if (!currentChapter) return;
     setIsProcessing(true);
     try {
-      console.log("Generating scripts for all panels in chapter:", currentChapter.id);
-      
-      const globalContext = buildGlobalContext();
-
-      const scripts = await generatePanelScripts(
-        currentChapter.panels.map(p => ({ id: p.id, imageUrl: p.imageUrl, dialogue: p.dialogue, context: p.context, scriptLength: p.scriptLength })),
-        project.settings.language,
-        globalContext,
-        project.settings.scriptLength
-      );
-      console.log("Received scripts:", scripts);
-      
-      setProject(prev => ({
-        ...prev,
-        chapters: prev.chapters.map(c => {
-          if (c.id === currentChapter.id) {
-            return {
-              ...c,
-              panels: c.panels.map(p => {
-                const scriptObj = scripts.find((s: any) => s.id === p.id);
-                return scriptObj ? { ...p, script: scriptObj.script } : p;
-              })
-            };
-          }
-          return c;
-        })
-      }));
-      toast.success('Scripts generated successfully!');
+      // only panels without narration: never pay twice for the same panel
+      // (to rewrite a panel, select it and use Auto-Script Selected)
+      const todo = [...currentChapter.panels].sort((a, b) => a.order - b.order).filter(p => !p.script?.trim());
+      if (!todo.length) {
+        toast.info('Semua panel sudah punya naskah. Pilih panel lalu "Auto-Script Selected" untuk membuat ulang.');
+        return;
+      }
+      resetUsage();
+      await writeScripts(currentChapter, todo);
+      toast.success(`Naskah dibuat untuk ${todo.length} panel${(() => { const u = getUsage(); return u.input + u.output ? ` (${(u.input + u.output).toLocaleString()} token)` : ''; })()}`);
     } catch (error: any) {
       console.error("Generate scripts error:", error?.message || error);
       if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
          toast.error("API Quota Exhausted. Please wait a few minutes before trying again.", { duration: 5000 });
       } else {
          toast.error(`Failed to generate scripts: ${error?.message || 'Unknown error'}`);
+         if (/api key|authentication|401/i.test(error?.message || '')) setIsAiSettingsOpen(true);
       }
     } finally {
       setIsProcessing(false);
+      setScriptProgress(null);
     }
+  };
+
+  // Desktop app: make narration audio for every panel into Audio/<Kategori>/<Judul>/<Chapter>/
+  const handleGenerateAudioDesktop = async () => {
+    if (!desktop || !currentChapter) return;
+    const panels = [...currentChapter.panels].sort((a, b) => a.order - b.order);
+    const voice = ttsVoiceKey(project.settings.globalVoiceId);
+    setIsProcessing(true);
+    setExportProgress(1);
+    let made = 0, reused = 0, failed = 0, firstError = '';
+    try {
+      await desktop.saveProject(project);
+      for (let i = 0; i < panels.length; i++) {
+        const script = panels[i].script?.trim();
+        if (script) {
+          const q = { chapterId: currentChapter.id, index: i, script: panels[i].script, voice };
+          if (await desktop.getAudio(q)) reused++;
+          else {
+            try {
+              const b64 = await generateSpeech(panels[i].script, project.settings.globalVoiceId);
+              await desktop.putAudio({ ...q, data: Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer });
+              made++;
+            } catch (e: any) {
+              failed++;
+              firstError ||= e?.message || String(e);
+              if (/429|RESOURCE_EXHAUSTED/.test(firstError)) break;
+            }
+          }
+        }
+        setExportProgress(Math.round(((i + 1) / panels.length) * 100));
+      }
+      await desktop.pruneAudio({ chapterId: currentChapter.id, count: panels.length });
+      if (failed) toast.error(`${failed} audio gagal: ${firstError.slice(0, 150)}`, { duration: 8000 });
+      else toast.success(`Audio siap: ${made} baru, ${reused} dipakai ulang`);
+      if (made || reused) desktop.openChapterFolder(currentChapter.id, 'Audio');
+    } finally {
+      setIsProcessing(false);
+      setExportProgress(0);
+    }
+  };
+
+  // Desktop app: still frames + narration are rendered to MP4 by a local ffmpeg
+  // (faster than real time, no browser recording, always MP4/H.264).
+  /**
+   * Desktop export through local ffmpeg. One chapter, or several merged into one
+   * video (e.g. chapter 1-10). Rendered in parts of up to 40 panels so long
+   * videos don't run out of memory, then joined; music runs over the whole video.
+   */
+  const handleExportVideoDesktop = async (chapterIds?: string[], opts: { titleCards?: boolean } = {}) => {
+    if (!desktop) return;
+    const chapters = (chapterIds || (currentChapter ? [currentChapter.id] : []))
+      .map(id => project.chapters.find(c => c.id === id)).filter((c): c is ComicChapter => !!c && c.panels.length > 0);
+    if (!chapters.length) { toast.error('Tidak ada panel untuk diekspor.'); return; }
+    const missing = chapters.filter(c => c.panels.some(p => !p.script?.trim()));
+    if (missing.length) { toast.error(`Naskah belum lengkap di: ${missing.map(c => c.name).join(', ')}`); return; }
+    const merged = chapters.length > 1;
+    const title = project.titles.find(t => t.id === chapters[0].titleId);
+    const name = merged
+      ? `${title?.name || project.name}_${chapters[0].name}-${chapters[chapters.length - 1].name}`
+      : `${project.name}_${chapters[0].name}`;
+    const jobId = await desktop.videoBegin(name);
+    if (!jobId) return;
+    setIsProcessing(true);
+    setExportProgress(1);
+    const totalPanels = chapters.reduce((n, c) => n + c.panels.length, 0);
+    let donePanels = 0;
+    const stopProgress = desktop.onVideoProgress(() => {});
+    const audioCtx = new AudioContext();
+    try {
+      const isVertical = project.settings.videoFormat === 'vertical';
+      const res = project.settings.exportResolution || '1080p';
+      const [w, h] = res === '720p' ? [1280, 720] : res === '4K' ? [3840, 2160] : [1920, 1080];
+      const width = isVertical ? h : w, height = isVertical ? w : h;
+      const voice = ttsVoiceKey(project.settings.globalVoiceId);
+      await desktop.saveProject(project); // make sure the chapters' folders exist before saving audio
+      const ttsFailures: string[] = [];
+      let spoken = 0;
+      type Seg = { frame: ArrayBuffer; audio?: ArrayBuffer; audioDuration?: number | null; minDuration?: number };
+      let batch: Seg[] = [];
+      const flush = async () => {
+        if (!batch.length) return;
+        await desktop!.videoPart(jobId, {
+          width, height, fps: 30, speed: project.settings.globalSpeed || 1, quality: project.settings.exportQuality, segments: batch,
+        });
+        batch = [];
+      };
+      for (const chapter of chapters) {
+        toast.info(merged ? `Menyiapkan ${chapter.name}...` : 'Membuat narasi dan frame...', { id: 'export' });
+        const panels = [...chapter.panels].sort((a, b) => a.order - b.order);
+        if (merged && opts.titleCards !== false) {
+          batch.push({ frame: await renderTitleCard(chapter.name, title?.name || '', { width, height, backgroundUrl: panels[0]?.imageUrl }), minDuration: 2 });
+        }
+        for (let i = 0; i < panels.length; i++) {
+          const panel = panels[i];
+          let audio: ArrayBuffer | undefined, audioDuration: number | null = null;
+          if (panel.script?.trim()) {
+            spoken++;
+            try {
+              // reuse Audio/<...>/NNN.wav when the script and voice are unchanged
+              const q = { chapterId: chapter.id, index: i, script: panel.script, voice };
+              let buf = await desktop.getAudio(q);
+              if (!buf) {
+                const b64 = await generateSpeech(panel.script, project.settings.globalVoiceId);
+                buf = Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
+                await desktop.putAudio({ ...q, data: buf });
+              }
+              audio = buf;
+              audioDuration = (await audioCtx.decodeAudioData(buf.slice(0))).duration;
+            } catch (e: any) {
+              if (e?.message?.includes('429') || e?.message?.includes('RESOURCE_EXHAUSTED')) throw new Error('Kuota API Gemini habis. Tunggu beberapa menit lalu coba lagi.');
+              console.error('TTS failed for panel', panel.id, e);
+              ttsFailures.push(e?.message || String(e));
+            }
+          }
+          const frame = await renderPanelFrame(panel.imageUrl, { width, height, subtitle: panel.script });
+          batch.push({ frame, audio, audioDuration, minDuration: panel.duration || 2 });
+          donePanels++;
+          setExportProgress(Math.max(1, Math.round((donePanels / totalPanels) * 95)));
+          if (batch.length >= 40) await flush();
+        }
+        await desktop.pruneAudio({ chapterId: chapter.id, count: panels.length });
+        // each chapter starts a new part, so chapters join with a clean cut
+        await flush();
+      }
+      if (ttsFailures.length) {
+        toast.error(`Suara gagal dibuat untuk ${ttsFailures.length} panel (${ttsFailures[0].slice(0, 120)}). Cek VoiceStudio / Pengaturan AI.`, { duration: 8000 });
+        if (ttsFailures.length === spoken) throw new Error('Tidak ada suara yang berhasil dibuat.');
+      }
+      let music: ArrayBuffer | undefined;
+      if (project.settings.musicUrl) {
+        try { music = await fetch(project.settings.musicUrl).then(r => r.arrayBuffer()); } catch (e) { console.error('Music load failed', e); }
+      }
+      toast.info('Menggabungkan video...', { id: 'export' });
+      const result = await desktop.videoFinish(jobId, music, project.settings.musicVolume);
+      setExportProgress(100);
+      toast.success(`Video tersimpan (${Math.round(result.duration / 60)} menit ${Math.round(result.duration % 60)} detik)`, { id: 'export' });
+      confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 }, colors: ['#3b82f6', '#ffffff', '#60a5fa'] });
+    } catch (error: any) {
+      console.error('Desktop export error:', error);
+      await desktop.videoCancel(jobId).catch(() => {});
+      toast.error('Gagal ekspor video: ' + (error?.message || error), { id: 'export' });
+    } finally {
+      await audioCtx.close().catch(() => {});
+      stopProgress();
+      setIsProcessing(false);
+      setExportProgress(0);
+    }
+  };
+
+  // "Gabung Chapter": several chapters of one title in one video
+  const [mergeDialog, setMergeDialog] = useState<{ titleId: string; selected: Set<string>; from: string; to: string; titleCards: boolean } | null>(null);
+  const titleChapters = (titleId: string) => project.chapters.filter(c => c.titleId === titleId)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  const openMergeDialog = () => {
+    const titleId = currentChapter?.titleId || currentTitleId;
+    if (!titleId) { toast.error('Pilih judul dulu.'); return; }
+    const list = titleChapters(titleId);
+    setMergeDialog({ titleId, selected: new Set(list.map(c => c.id)), from: '1', to: String(list.length), titleCards: true });
   };
 
   const handleExportVideo = async () => {
@@ -861,6 +1235,7 @@ export default function App() {
       toast.error("No panels to export. Please add some panels first.");
       return;
     }
+    if (desktop) return handleExportVideoDesktop();
     
     setIsProcessing(true);
     setExportProgress(0);
@@ -1474,9 +1849,29 @@ export default function App() {
                 >
                   <FolderDown className="w-5 h-5" />
                 </Button>
-                <Button variant="ghost" size="icon" className="text-foreground/40 hover:text-foreground hover:bg-foreground/5 rounded-full">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  title="Belajar Gaya Potong"
+                  className="text-foreground/40 hover:text-emerald-400 hover:bg-emerald-400/10 rounded-full"
+                  onClick={openLearn}
+                >
+                  <Brain className="w-5 h-5" />
+                </Button>
+                <Button variant="ghost" size="icon" title="Pengaturan AI" onClick={() => setIsAiSettingsOpen(true)} className="text-foreground/40 hover:text-foreground hover:bg-foreground/5 rounded-full">
                   <Settings className="w-5 h-5" />
                 </Button>
+                {desktop && (
+                  <Button
+                    variant="outline"
+                    onClick={openMergeDialog}
+                    disabled={isProcessing || (!currentChapter && !currentTitleId)}
+                    title="Gabungkan beberapa chapter jadi satu video"
+                    className="h-11 px-4 rounded-2xl font-bold gap-2"
+                  >
+                    <Layers className="w-4 h-4" />Gabung Chapter
+                  </Button>
+                )}
                 <Button
                   onClick={handleExportVideo}
                   disabled={isProcessing || !currentChapter || currentChapter.panels.some(p => !p.script.trim())}
@@ -1610,6 +2005,14 @@ export default function App() {
                     <option value="Normal">Normal Script (1-3 Sentences)</option>
                     <option value="Detailed">Detailed Script (4+ Sentences)</option>
                   </select>
+                  <Button
+                    variant="outline"
+                    onClick={openCodex}
+                    title="Ingatan cerita judul ini: nama tokoh, tempat, benda dan ringkasan"
+                    className="h-12 px-5 rounded-2xl font-black text-xs uppercase tracking-[0.15em] gap-2"
+                  >
+                    <BookOpen className="w-4 h-4" />Codex
+                  </Button>
                   <Button 
                     onClick={handleGenerateScripts} 
                     disabled={isProcessing}
@@ -2080,6 +2483,42 @@ export default function App() {
                                 <Scissors className="w-3.5 h-3.5 mr-2" />
                                 Edit Panel Layout
                               </Button>
+                              <Button 
+                                variant="ghost" 
+                                disabled={isProcessing}
+                                onClick={() => cutChapterInMyStyle(currentChapter)}
+                                title="Potong semua halaman meniru gaya potong kamu, lalu periksa hasilnya"
+                                className="text-emerald-300 hover:text-emerald-200 hover:bg-emerald-400/10 h-8 lg:h-9 font-bold text-[9px] lg:text-[10px] uppercase tracking-widest flex border border-transparent hover:border-emerald-500/20"
+                              >
+                                <Wand2 className="w-3.5 h-3.5 mr-2" />
+                                Potong Gaya Saya
+                              </Button>
+                              {desktop && (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    disabled={isProcessing}
+                                    onClick={handleGenerateAudioDesktop}
+                                    title="Buat suara narasi semua panel ke folder Audio"
+                                    className="text-foreground hover:bg-foreground/10 h-8 lg:h-9 font-bold text-[9px] lg:text-[10px] uppercase tracking-widest flex border border-transparent"
+                                  >
+                                    <Volume2 className="w-3.5 h-3.5 mr-2" />
+                                    Buat Audio
+                                  </Button>
+                                  {(['Panels', 'Text', 'Audio'] as const).map(tree => (
+                                    <Button
+                                      key={tree}
+                                      variant="ghost"
+                                      onClick={async () => { await desktop!.saveProject(project); desktop!.openChapterFolder(currentChapter.id, tree); }}
+                                      title={`Buka folder ${tree} chapter ini`}
+                                      className="text-foreground/70 hover:bg-foreground/10 h-8 lg:h-9 px-2 font-bold text-[9px] lg:text-[10px] uppercase tracking-widest flex border border-transparent"
+                                    >
+                                      <FolderOpen className="w-3.5 h-3.5 mr-1" />
+                                      {tree === 'Panels' ? 'Gambar' : tree === 'Text' ? 'Teks' : 'Audio'}
+                                    </Button>
+                                  ))}
+                                </>
+                              )}
                               <Button 
                                 variant="ghost" 
                                 onClick={() => {
@@ -2649,7 +3088,8 @@ export default function App() {
                                 input.onchange = async (e) => {
                                   const file = (e.target as HTMLInputElement).files?.[0];
                                   if (file) {
-                                    const url = URL.createObjectURL(file);
+                                    // data: URL so the soundtrack is saved with the project
+                                    const url = await fileToBase64(file);
                                     setProject(prev => ({
                                       ...prev,
                                       settings: { ...prev.settings, musicUrl: url }
@@ -2768,21 +3208,7 @@ export default function App() {
                           </select>
                         </div>
 
-                        <div className="space-y-4">
-                          <label className="text-[10px] font-bold uppercase tracking-[0.2em] text-foreground/40">Gemini API Key</label>
-                          <input 
-                            type="password"
-                            placeholder="Enter your Gemini API Key"
-                            className="w-full bg-background/40 border border-border/50 rounded-xl p-4 text-xs font-mono outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 text-foreground/80 transition-all placeholder:text-foreground/20"
-                            onChange={(e) => {
-                              import('./services/gemini').then(m => m.setCustomGeminiApiKey(e.target.value));
-                              if (e.target.value) {
-                                toast.success('Custom API Key set', { id: 'api-key-toast', duration: 2000 });
-                              }
-                            }}
-                          />
-                          <p className="text-[10px] text-foreground/30 font-medium leading-relaxed">Required for AI TTS and panel detection. Get one from Google AI Studio.</p>
-                        </div>
+                        {aiSettingsLoaded && <AiSettingsForm key={JSON.stringify(aiSettings)} value={aiSettings} onChange={setAiSettings} />}
 
                         <Button 
                           onClick={saveDraft}
@@ -3117,6 +3543,177 @@ export default function App() {
           </DialogContent>
         </Dialog>
 
+        <Dialog open={isAiSettingsOpen} onOpenChange={setIsAiSettingsOpen}>
+          <DialogContent className="bg-background border-border text-foreground max-w-md">
+            <DialogHeader>
+              <DialogTitle className="text-foreground">Pengaturan AI</DialogTitle>
+            </DialogHeader>
+            {aiSettingsLoaded && <AiSettingsForm key={JSON.stringify(aiSettings)} value={aiSettings} onChange={s => { setAiSettings(s); setIsAiSettingsOpen(false); }} />}
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={!!mergeDialog} onOpenChange={(o) => { if (!o) setMergeDialog(null); }}>
+          <DialogContent className="bg-background border-border text-foreground max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="text-foreground flex items-center gap-2"><Layers className="w-5 h-5 text-blue-400" /> Gabung Chapter jadi 1 Video</DialogTitle>
+            </DialogHeader>
+            {mergeDialog && (() => {
+              const list = titleChapters(mergeDialog.titleId);
+              const applyRange = () => {
+                const a = Math.max(1, parseInt(mergeDialog.from) || 1), b = Math.min(list.length, parseInt(mergeDialog.to) || list.length);
+                setMergeDialog({ ...mergeDialog, selected: new Set(list.slice(Math.min(a, b) - 1, Math.max(a, b)).map(c => c.id)) });
+              };
+              const picked = list.filter(c => mergeDialog.selected.has(c.id));
+              const notReady = picked.filter(c => !c.panels.length || c.panels.some(p => !p.script?.trim()));
+              return (
+                <div className="space-y-3 text-sm">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span>Urutan ke</span>
+                    <input value={mergeDialog.from} onChange={e => setMergeDialog({ ...mergeDialog, from: e.target.value })} className="w-16 h-8 rounded-lg bg-foreground/5 border border-border px-2 text-center" />
+                    <span>sampai</span>
+                    <input value={mergeDialog.to} onChange={e => setMergeDialog({ ...mergeDialog, to: e.target.value })} className="w-16 h-8 rounded-lg bg-foreground/5 border border-border px-2 text-center" />
+                    <Button size="sm" variant="outline" onClick={applyRange}>Pilih</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setMergeDialog({ ...mergeDialog, selected: new Set(list.map(c => c.id)) })}>Semua</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setMergeDialog({ ...mergeDialog, selected: new Set() })}>Kosongkan</Button>
+                  </div>
+                  <div className="max-h-[45vh] overflow-y-auto rounded-xl border border-border/50 divide-y divide-border/30">
+                    {list.map((c, i) => {
+                      const ready = c.panels.length > 0 && c.panels.every(p => p.script?.trim());
+                      return (
+                        <label key={c.id} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-foreground/5">
+                          <input type="checkbox" checked={mergeDialog.selected.has(c.id)} onChange={(e) => {
+                            const next = new Set(mergeDialog.selected);
+                            if (e.target.checked) next.add(c.id); else next.delete(c.id);
+                            setMergeDialog({ ...mergeDialog, selected: next });
+                          }} />
+                          <span className="text-foreground/40 w-6 text-right text-xs">{i + 1}</span>
+                          <span className="flex-1">{c.name}</span>
+                          <span className={`text-[10px] ${ready ? 'text-emerald-400' : 'text-amber-400'}`}>{c.panels.length} panel{ready ? '' : ' · naskah belum lengkap'}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={mergeDialog.titleCards} onChange={e => setMergeDialog({ ...mergeDialog, titleCards: e.target.checked })} />
+                    Tampilkan judul chapter (2 detik) di awal tiap chapter
+                  </label>
+                  <div className="text-xs text-foreground/60">
+                    {picked.length} chapter dipilih, {picked.reduce((n, c) => n + c.panels.length, 0)} panel. Urutan mengikuti daftar di atas.
+                    {notReady.length > 0 && <span className="text-amber-400"> Lengkapi naskah dulu: {notReady.map(c => c.name).join(', ')}.</span>}
+                  </div>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => setMergeDialog(null)}>Batal</Button>
+                    <Button
+                      disabled={!picked.length || notReady.length > 0 || isProcessing}
+                      className="bg-blue-600 hover:bg-blue-700 text-white"
+                      onClick={() => { const ids = picked.map(c => c.id); const tc = mergeDialog.titleCards; setMergeDialog(null); handleExportVideoDesktop(ids, { titleCards: tc }); }}
+                    >Ekspor Video Gabungan</Button>
+                  </DialogFooter>
+                </div>
+              );
+            })()}
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={!!codexDraft} onOpenChange={(o) => { if (!o) setCodexDraft(null); }}>
+          <DialogContent className="bg-background border-border text-foreground max-w-3xl">
+            <DialogHeader>
+              <DialogTitle className="text-foreground flex items-center gap-2"><BookOpen className="w-5 h-5 text-blue-400" /> Codex Cerita</DialogTitle>
+            </DialogHeader>
+            <p className="text-foreground/60 text-xs leading-relaxed">
+              Ingatan AI untuk judul ini. Terisi otomatis setiap kali naskah dibuat: nama tokoh, tempat, benda, ciri fisik singkat dan ringkasan cerita.
+              AI memakai nama di sini, jadi tokoh yang sudah dikenal tidak disebut "bapak tua itu". Kamu bisa memperbaiki atau menambah nama.
+              Satu baris per nama: <code>Nama | jenis | alias | ciri fisik | catatan | chapter</code>. Juga tersimpan sebagai <code>_codex.txt</code> di folder Text judul ini.
+            </p>
+            <textarea
+              value={codexDraft?.text || ''}
+              onChange={(e) => setCodexDraft(d => d ? { ...d, text: e.target.value } : d)}
+              spellCheck={false}
+              className="w-full h-[50vh] bg-foreground/5 border border-border rounded-xl p-3 font-mono text-xs leading-relaxed"
+            />
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setCodexDraft(null)}>Batal</Button>
+              <Button onClick={saveCodex} className="bg-blue-600 hover:bg-blue-700 text-white">Simpan Codex</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={isLearnOpen} onOpenChange={setIsLearnOpen}>
+          <DialogContent className="bg-background border-border text-foreground max-w-lg">
+            <DialogHeader>
+              <DialogTitle className="text-foreground flex items-center gap-2"><Brain className="w-5 h-5 text-emerald-400" /> Belajar Gaya Potong</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4 text-sm">
+              <p className="text-foreground/60 text-xs leading-relaxed">
+                Setiap kali kamu selesai memotong panel secara manual, halaman dan kotak potonganmu disimpan.
+                Tombol Latih membuat pemotong otomatis meniru cara kamu memotong. Tombol "Potong Gaya Saya" dan "Gaya Saya" di editor memakai hasilnya.
+              </p>
+              {learnSummary ? (
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-xl border border-border/50 p-3"><div className="text-[10px] uppercase tracking-widest text-foreground/40">Halaman</div><div className="text-xl font-bold">{learnSummary.pages}</div></div>
+                  <div className="rounded-xl border border-border/50 p-3"><div className="text-[10px] uppercase tracking-widest text-foreground/40">Panel</div><div className="text-xl font-bold">{learnSummary.panels}</div></div>
+                  <div className="rounded-xl border border-border/50 p-3"><div className="text-[10px] uppercase tracking-widest text-foreground/40">Saran tepat</div><div className="text-xl font-bold">{learnSummary.suggestionAccuracy == null ? '–' : `${Math.round(learnSummary.suggestionAccuracy * 100)}%`}</div></div>
+                </div>
+              ) : <div className="text-foreground/40 text-xs">Memuat...</div>}
+              {learnSummary && Object.keys(learnSummary.byCategory).length > 0 && (
+                <div className="text-xs text-foreground/60">Per kategori: {Object.entries(learnSummary.byCategory).map(([k, v]) => `${k} ${v}`).join(' · ')}</div>
+              )}
+              <div className="rounded-xl border border-border/50 p-3 text-xs space-y-1">
+                {learnProfile ? (
+                  <>
+                    <div>Terakhir dilatih: {new Date(learnProfile.trainedAt).toLocaleString()} ({learnProfile.pagesUsed} halaman)</div>
+                    <div>Kemiripan dengan potonganmu: <b>{Math.round(learnProfile.score * 100)}%</b> (sebelum belajar {Math.round(learnProfile.baselineScore * 100)}%)</div>
+                    {learnProfile.history && learnProfile.history.length > 1 && (
+                      <div className="pt-1">
+                        <div className="text-foreground/50 mb-1">Perkembangan (tiap pelatihan):</div>
+                        <div className="flex items-end gap-0.5 h-10">
+                          {learnProfile.history.slice(-30).map((h, i) => (
+                            <div key={i} title={`${new Date(h.trainedAt).toLocaleDateString()} · ${h.pages} halaman · ${Math.round(h.score * 100)}%`} className="flex-1 bg-emerald-500/70 rounded-sm" style={{ height: `${Math.max(4, h.score * 100)}%` }} />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="text-foreground/50">Gaya khusus per kategori: {Object.keys(learnProfile.params).filter(k => k !== '*').join(', ') || 'belum (butuh minimal 8 halaman per kategori)'}</div>
+                  </>
+                ) : <div className="text-foreground/50">Belum pernah dilatih.</div>}
+              </div>
+              {desktop && (
+                <div className="rounded-xl border border-border/50 p-3 text-xs space-y-2">
+                  <div className="font-semibold">Belajar dari folder gambar</div>
+                  <div className="text-foreground/60 leading-relaxed">
+                    Beri folder berisi halaman asli (belum dipotong) dan panel hasil potonganmu. Aplikasi mencari letak tiap panel di halamannya
+                    lalu menyimpannya sebagai contoh. Offline, tanpa token. Contoh susunan: <code>Judul/Chapter 1/halaman/</code> + <code>Judul/Chapter 1/panel/</code>,
+                    atau satu folder dengan file <code>page-01.jpg</code> dan panel. Urutan panel mengikuti nama file.
+                  </div>
+                  <div className="flex gap-2 flex-wrap">
+                    <Button size="sm" variant="outline" disabled={!!learnStatus} onClick={() => runFolderLearning('choose')}><FolderOpen className="w-3.5 h-3.5 mr-1.5" />Pilih folder...</Button>
+                    <Button size="sm" variant="outline" disabled={!!learnStatus} onClick={() => runFolderLearning('data')}>Pindai folder Panels PanelFlow</Button>
+                  </div>
+                  {folderLearnReport && (
+                    <div className="text-foreground/60 space-y-0.5">
+                      <div>{folderLearnReport.chapters} chapter · {folderLearnReport.pages} halaman · {folderLearnReport.panelsMatched} panel cocok · {folderLearnReport.panelsUnmatched} tidak ketemu · {folderLearnReport.recordsWritten} halaman baru disimpan</div>
+                      {folderLearnReport.unmatchedExamples.length > 0 && <div title={folderLearnReport.unmatchedExamples.join('\n')}>Tidak ketemu (misalnya diedit berat atau halamannya tidak ada): {folderLearnReport.unmatchedExamples.map(f => f.split(/[\\/]/).pop()).join(', ')}</div>}
+                      {folderLearnReport.orphanFolders.length > 0 && <div title={folderLearnReport.orphanFolders.map(o => o.dir).join('\n')}>{folderLearnReport.orphanFolders.length} folder hanya berisi panel tanpa halaman asli, jadi dilewati.</div>}
+                    </div>
+                  )}
+                </div>
+              )}
+              {learnStatus && <div className="text-xs text-emerald-400 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />{learnStatus}</div>}
+            </div>
+            <DialogFooter className="gap-2 sm:gap-2 flex-wrap">
+              {desktop && (
+                <>
+                  <Button variant="outline" onClick={() => desktop!.openFolder('datasetDir')}><FolderOpen className="w-4 h-4 mr-2" />Folder Dataset</Button>
+                  <Button variant="outline" onClick={async () => { const r = await desktop!.exportYolo(); if (r) toast.success(`${r.count} halaman diekspor ke format YOLO`); }}>Ekspor YOLO</Button>
+                </>
+              )}
+              <Button disabled={!!learnStatus || !learnSummary?.pages} onClick={runTraining} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+                <Brain className="w-4 h-4 mr-2" />Latih Sekarang
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
         <Dialog open={isManualSelectorOpen} onOpenChange={setIsManualSelectorOpen}>
           <DialogContent className="bg-background border-none text-foreground max-w-none sm:max-w-none w-screen h-screen flex flex-col p-0 rounded-none overflow-hidden fixed inset-0 translate-x-0 translate-y-0 left-0 top-0">
             {manualSelectionData && (
@@ -3124,6 +3721,7 @@ export default function App() {
                 images={manualSelectionData.pageUrls}
                 initialPageIndex={manualSelectionData.initialPageIndex}
                 initialRects={manualSelectionData.initialRects}
+                onSuggest={suggestCutsForPage}
                 onComplete={handleManualSelectionComplete}
                 onCancel={() => {
                   setIsManualSelectorOpen(false);

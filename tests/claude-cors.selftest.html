@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- Checks the Claude SDK can reach the API from a browser/Electron renderer:
+     with a fake key the expected result is an authentication error, not a network/CORS error. -->
+<html><body><pre id="out">running</pre>
+<script type="module">
+import { setClaudeApiKey, generateSocialMetadata } from '/src/services/claude.ts';
+const out = document.getElementById('out');
+setClaudeApiKey('sk-ant-fake-key-for-test');
+try { await generateSocialMetadata(['test'], 'English'); out.textContent = 'RESULT FAIL unexpected success'; }
+catch (e) { out.textContent = (e?.status === 401 ? 'RESULT PASS ' : 'RESULT FAIL ') + (e?.status || '') + ' ' + String(e?.message).slice(0, 200); }
+</script></body></html>

@@ -1,0 +1,76 @@
+<!doctype html>
+<!--
+  Self-test for the "learn my cutting style" engine.
+  Run: npx vite --port 5199  then open http://localhost:5199/tests/cut-learning.selftest.html
+  (or headless: google-chrome --headless --virtual-time-budget=60000 --dump-dom <url>)
+  Generates synthetic comic pages, records "Dicky's" cuts (with his habit of a
+  loose margin), trains, and checks the learned cutter reproduces them.
+-->
+<html><body><pre id="out">running</pre>
+<script type="module">
+import { recordPageCuts, trainCutStyle, suggestCutsLocal, autoCutPage, pageScore, toBox, DEFAULT_PARAMS } from '/src/services/cutLearning.ts';
+
+const out = document.getElementById('out');
+const log = (...a) => { out.textContent += '\n' + a.join(' '); };
+
+function rnd(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+
+// A page: white gutters, 4-5 grey/noisy panels, a small watermark between panels.
+function makePage(seed) {
+  const r = rnd(seed + 1);
+  const W = 800, H = 1200, c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  const m = 30, gap = 24 + Math.floor(r() * 16);
+  const rows = [0.28 + r() * 0.1, 0.3 + r() * 0.1];
+  const panels = [];
+  let y = m;
+  const h0 = Math.floor((H - 2 * m - 2 * gap) * rows[0]);
+  const h1 = Math.floor((H - 2 * m - 2 * gap) * rows[1]);
+  const h2 = H - 2 * m - 2 * gap - h0 - h1;
+  panels.push([m, y, W - 2 * m, h0]); y += h0 + gap;
+  const split = Math.floor((W - 2 * m - gap) * (0.4 + r() * 0.2));
+  // right-to-left reading in the middle row (manga style)
+  panels.push([m + split + gap, y, W - 2 * m - split - gap, h1]);
+  panels.push([m, y, split, h1]); y += h1 + gap;
+  panels.push([m, y, W - 2 * m, h2]);
+  for (const [x, yy, w, h] of panels) {
+    g.fillStyle = `hsl(${Math.floor(r() * 360)},30%,55%)`; g.fillRect(x, yy, w, h);
+    g.strokeStyle = '#000'; g.lineWidth = 4; g.strokeRect(x + 2, yy + 2, w - 4, h - 4);
+    for (let i = 0; i < 80; i++) { g.fillStyle = r() > 0.5 ? '#222' : '#eee'; g.fillRect(x + r() * (w - 20), yy + r() * (h - 20), 6 + r() * 30, 6 + r() * 30); }
+  }
+  // watermark text in a gutter (Dicky never keeps it)
+  g.fillStyle = '#999'; g.font = '12px sans-serif'; g.fillText('scan-site.example', W - 160, m + h0 + gap / 2 + 4);
+  // Dicky's cut: panel + ~1.5% of page width margin
+  const pad = 0.015 * W;
+  const rects = panels.map(([x, yy, w, h]) => ({
+    x: Math.max(0, x - pad) / W * 1000, y: Math.max(0, yy - pad) / H * 1000,
+    width: Math.min(W, w + 2 * pad) / W * 1000, height: Math.min(H, h + 2 * pad) / H * 1000,
+  }));
+  return { url: c.toDataURL('image/png'), rects };
+}
+
+try {
+  indexedDB.deleteDatabase('panelflow_cuts');
+  const train = Array.from({ length: 12 }, (_, i) => makePage(i * 97 + 3));
+  for (const [i, p] of train.entries()) {
+    await recordPageCuts({ pages: [{ pageIndex: i, pageUrl: p.url, finalRects: p.rects }], mode: 'full', category: 'Manga', chapterId: 'test' });
+  }
+  const prof = await trainCutStyle();
+  log('trained pages', prof.pagesUsed, 'baseline', prof.baselineScore.toFixed(3), 'learned', prof.score.toFixed(3));
+  log('params', JSON.stringify(prof.params['Manga'] || prof.params['*']));
+  const test = Array.from({ length: 5 }, (_, i) => makePage(5000 + i * 31));
+  let sBase = 0, sLearn = 0;
+  for (const p of test) {
+    const truth = p.rects.map(toBox);
+    sBase += pageScore(await autoCutPage(p.url, DEFAULT_PARAMS), truth);
+    sLearn += pageScore((await suggestCutsLocal(p.url, 'Manga')).map(toBox), truth);
+  }
+  sBase /= test.length; sLearn /= test.length;
+  log('held-out baseline', sBase.toFixed(3), 'held-out learned', sLearn.toFixed(3));
+  log(sLearn > 0.85 && sLearn >= sBase ? 'RESULT PASS' : 'RESULT FAIL');
+} catch (e) {
+  log('RESULT ERROR', e?.stack || e);
+}
+</script></body></html>
