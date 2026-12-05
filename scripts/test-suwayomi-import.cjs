@@ -60,3 +60,5 @@ setOld(path.join(m,'A Cadet_!','Chapter 4')); console.log('skip', S.markAllSeen(
   assert.equal(S.resolveDownloadsDir(root, null).dir, path.join(sw, 'downloads'));
   console.log('ok: moves followed, downloads dir read from server.conf');
 }
+assert.equal(S.mangasDir(path.join(T, 'x', 'downloads', 'mangas', 'Asura', 'Title')), path.join(T, 'x', 'downloads', 'mangas'));
+console.log('ok: title folder picked by mistake -> mangas');

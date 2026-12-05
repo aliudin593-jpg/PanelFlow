@@ -91,6 +91,10 @@ function guessDownloadsDir(root) {
 /** Accept the downloads folder, its "mangas" child, or a source folder's parent. */
 function mangasDir(dir) {
   if (!dir) return null;
+  // a source or title folder picked by mistake: use the "mangas" folder above it
+  const segs = path.resolve(dir).split(/[\\/]+/);
+  const i = segs.map((x) => x.toLowerCase()).lastIndexOf('mangas');
+  if (i > 0 && i < segs.length - 1) return segs.slice(0, i + 1).join(path.sep) || path.sep;
   const m = path.join(dir, 'mangas');
   if (path.basename(dir).toLowerCase() !== 'mangas' && fs.existsSync(m)) return m;
   return dir;
