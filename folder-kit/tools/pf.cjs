@@ -15,7 +15,7 @@
 //   Teks/<Kategori>/<Judul>/<Chapter>/01.txt ...     narration per panel (same base name as the panel)
 //   Teks/<Kategori>/<Judul>/_codex.txt               story memory for the title
 //   Audio/<Kategori>/<Judul>/<Chapter>/01.wav ...    narration audio
-//   Video/                                           finished videos
+//   Video/<Kategori>/<Judul>/<Chapter>/<Judul Chapter>.mp4    finished videos
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -106,26 +106,15 @@ function status(rel) {
 }
 
 // ---------------------------------------------------------------- voice per title
-// tools\suara-judul.json: { "Manga/Judul": "<voice id>" } = last voice used for that title.
-// The PanelFlow app has a dropdown that writes the same file.
-const VOICE_FILE = path.join(__dirname, 'suara-judul.json');
-const titleKey = (rel) => relParts(rel).slice(0, 2).join('/');
-function readTitleVoices() { try { return JSON.parse(fs.readFileSync(VOICE_FILE, 'utf8')); } catch { return {}; } }
-function saveTitleVoice(rel, voice) {
-  if (!voice) return;
-  const all = readTitleVoices();
-  all[titleKey(rel)] = voice;
-  fs.writeFileSync(VOICE_FILE, JSON.stringify(all, null, 2));
-}
-/** --voice beats the title's saved voice, which beats config.json */
-function voiceFor(rel, cfg) {
-  return cfg.voiceOverride || readTitleVoices()[titleKey(rel)] || cfg.voiceStudio.voice;
+// (tools\suara-judul.json from older versions is no longer used: one voice for all titles)
+/** One narrator for everything (Dicky's own voice, set in config.json voiceStudio.voice), always Indonesian. */
+function voiceFor(_rel, cfg) {
+  return cfg.voiceStudio.voice;
 }
 
 // ---------------------------------------------------------------- audio
 async function makeAudio(rel, cfg, onLog = console.log) {
-  const vs = { ...cfg.voiceStudio, voice: voiceFor(rel, cfg) };
-  if (cfg.voiceOverride) saveTitleVoice(rel, cfg.voiceOverride);
+  const vs = { ...cfg.voiceStudio, voice: voiceFor(rel, cfg), language: cfg.voiceStudio.language || 'id' };
   const items = chapterItems(rel);
   const dir = abs('audio', rel);
   fs.mkdirSync(dir, { recursive: true });
@@ -188,7 +177,10 @@ async function makeVideo(args, cfg) {
   const first = nameOf(rels[0]), last = nameOf(rels[rels.length - 1]);
   const outName = (args.out || (merged ? `${first[1] || first[0]} ${first[first.length - 1]}-${last[last.length - 1]}` : first.slice(1).join(' ') || first[0]))
     .replace(/[<>:"/\\|?*]+/g, '_');
-  const outDir = path.join(ROOT, DIRS.video);
+  // tidy: Video\<Kategori>\<Judul>\<Chapter>\file.mp4 (merged chapters: folder "Chapter 1-Chapter 10")
+  const safe = (s) => s.replace(/[<>:"/\\|?*]+/g, '_');
+  const chapterFolder = merged ? `${first[first.length - 1]}-${last[last.length - 1]}` : first[first.length - 1];
+  const outDir = first.length >= 3 ? path.join(ROOT, DIRS.video, safe(first[0]), safe(first[1]), safe(chapterFolder)) : path.join(ROOT, DIRS.video);
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, `${outName}.mp4`);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'panelflow-'));
@@ -275,14 +267,13 @@ async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
   const cfg = loadConfig();
-  if (args.voice) cfg.voiceOverride = args.voice;
+  if (args.voice) console.log('Catatan: --voice diabaikan, PanelFlow hanya memakai satu suara (config.json voiceStudio.voice).');
   switch (cmd) {
     case 'status': return status(args._[0]);
     case 'voices': {
       const v = await voiceStudio.listVoices(cfg.voiceStudio);
       console.log(v.length ? v.map((x) => `${x.id}\t${x.name}`).join('\n') : 'Tidak ada daftar suara dari VoiceStudio.');
-      const tv = readTitleVoices();
-      if (Object.keys(tv).length) console.log('\nSuara per judul:\n' + Object.entries(tv).map(([k, id]) => `${k}\t${id}`).join('\n'));
+      console.log(`\nDipakai: ${cfg.voiceStudio.voice} (satu suara untuk semua judul, bahasa ${cfg.voiceStudio.language || 'id'})`);
       return;
     }
     case 'audio': for (const r of args._) await makeAudio(r, cfg); return;

@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { Scissors, Check, X, Plus, ZoomIn, ZoomOut, Maximize, Move, ArrowsUpFromLine, Wand2, Sparkles, Loader2 } from 'lucide-react';
 import type { SuggestionSource } from '../services/cutLearning';
+import { pageBoxToStrip, joinAcrossPages, type StripLayout } from '../services/stitch';
 
 interface Rect {
   x: number;
@@ -28,9 +29,33 @@ interface ManualPanelSelectorProps {
   localOnly?: boolean;
   /** label of the button on the last page (default "Finish") */
   finishLabel?: string;
+  /** all pages as one long strip with no gap (boxes are in 0-1000 of the whole strip, returned as page 0) */
+  strip?: StripLayout;
 }
 
-export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel }: ManualPanelSelectorProps) {
+
+/**
+ * Panel numbers always follow the position on the page, top to bottom: a box drawn between
+ * panel 1 and 2 becomes 2 and the lower one becomes 3. Boxes side by side (same row) keep the
+ * order they had, so a right-to-left manga row is not flipped. Returns the new order as old indexes.
+ */
+export function topDownOrder(rects: { y: number; height: number }[]): number[] {
+  const top = (i: number) => Math.min(rects[i].y, rects[i].y + rects[i].height);
+  const h = (i: number) => Math.abs(rects[i].height);
+  const byTop = rects.map((_, i) => i).sort((a, b) => top(a) - top(b) || a - b);
+  const rows: number[][] = [];
+  for (const i of byTop) {
+    const row = rows[rows.length - 1];
+    // same row: overlaps the row's first box by more than half of the smaller height
+    const f = row?.[0];
+    if (row && Math.min(top(f) + h(f), top(i) + h(i)) - top(i) > Math.min(h(f), h(i)) / 2) row.push(i);
+    else rows.push([i]);
+  }
+  return rows.flatMap((r) => r.sort((a, b) => a - b));
+}
+
+export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip }: ManualPanelSelectorProps) {
+  const pageCount = strip ? 1 : images.length;
   const [suggestions, setSuggestions] = useState<Record<number, { source: SuggestionSource; rects: Rect[] }>>({});
   const [suggesting, setSuggesting] = useState<null | 'local-style' | 'gemini-style'>(null);
   const [currentPageIndex, setCurrentPageIndex] = useState(initialPageIndex);
@@ -44,7 +69,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
   const [fitMode, setFitMode] = useState<'screen' | 'width' | 'height'>('width');
-  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(strip ? { w: strip.width, h: strip.height } : null);
   const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight });
   const [spaceHeld, setSpaceHeld] = useState(false);
 
@@ -57,10 +82,16 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   selectedRef.current = selectedIndex;
   const snapshot = () => { undoStack.current.push(rectsRef.current.map(r => ({ ...r }))); if (undoStack.current.length > 100) undoStack.current.shift(); redoStack.current = []; };
   const undo = () => { const prev = undoStack.current.pop(); if (!prev) return; redoStack.current.push(rectsRef.current); setCurrentPageRects(prev); setSelectedIndex(null); };
+  /** set boxes in top-to-bottom order; `follow` = old index whose new index is returned (for the selection) */
+  const setSorted = (rects: Rect[], follow: number | null = null) => {
+    const order = topDownOrder(rects);
+    setCurrentPageRects(order.map((i) => rects[i]));
+    return follow === null ? null : order.indexOf(follow);
+  };
   const redo = () => { const next = redoStack.current.pop(); if (!next) return; undoStack.current.push(rectsRef.current); setCurrentPageRects(next); setSelectedIndex(null); };
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
+  const imgRef = useRef<HTMLElement | null>(null);
   const lastClient = useRef<{ x: number; y: number } | null>(null);
   const panStart = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
   const zoomAnchor = useRef<{ fx: number; fy: number; cx: number; cy: number } | null>(null);
@@ -79,7 +110,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     if (containerRef.current) { containerRef.current.scrollTop = 0; containerRef.current.scrollLeft = 0; }
   }, [currentPageIndex, allRects]);
 
-  useEffect(() => { setNatural(null); }, [currentPageIndex]);
+  useEffect(() => { if (!strip) setNatural(null); }, [currentPageIndex]);
 
   // a text field of the previous screen may still have focus: then Delete / arrows would not reach us
   useEffect(() => { (document.activeElement as HTMLElement | null)?.blur?.(); }, []);
@@ -123,7 +154,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
 
   const handleNext = () => {
     saveCurrentPageRects();
-    if (currentPageIndex < images.length - 1) {
+    if (currentPageIndex < pageCount - 1) {
       setCurrentPageIndex(currentPageIndex + 1);
     } else {
       const finalRects = allRects.filter(r => r.pageIndex !== currentPageIndex);
@@ -231,11 +262,12 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     lastClient.current = null;
     if (resizingIndex !== null) {
       // keep boxes with positive size after dragging a corner past the opposite one
-      setCurrentPageRects(prev => prev.map(r => ({
+      const fixed = rectsRef.current.map(r => ({
         x: r.width < 0 ? r.x + r.width : r.x,
         y: r.height < 0 ? r.y + r.height : r.y,
         width: Math.abs(r.width), height: Math.abs(r.height), ...(r.id ? { id: r.id } : {})
-      })));
+      }));
+      setSelectedIndex(setSorted(fixed, resizingIndex));
     }
     setResizingIndex(null);
     setResizeHandle(null);
@@ -243,7 +275,11 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     if (!isDrawing || !currentRect) return;
     setIsDrawing(false);
     
-    if (Math.abs(currentRect.width) > 5 && Math.abs(currentRect.height) > 5) {
+    // minimum size in screen pixels (in 0-1000 units a tiny box on a long strip of many pages would be huge)
+    const surf = imgRef.current?.getBoundingClientRect();
+    const pxW = surf ? (Math.abs(currentRect.width) / 1000) * surf.width : Math.abs(currentRect.width);
+    const pxH = surf ? (Math.abs(currentRect.height) / 1000) * surf.height : Math.abs(currentRect.height);
+    if (pxW > 8 && pxH > 8) {
       const normalized = {
         x: currentRect.width < 0 ? currentRect.x + currentRect.width : currentRect.x,
         y: currentRect.height < 0 ? currentRect.y + currentRect.height : currentRect.y,
@@ -251,8 +287,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
         height: Math.abs(currentRect.height)
       };
       snapshot();
-      setCurrentPageRects([...currentPageRects, normalized]);
-      setSelectedIndex(currentPageRects.length);
+      setSelectedIndex(setSorted([...currentPageRects, normalized], currentPageRects.length));
     }
     setCurrentRect(null);
   };
@@ -335,7 +370,10 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     if (!onSuggest || suggesting) return;
     setSuggesting(source);
     try {
-      const rects = await onSuggest(currentPageIndex, source);
+      // strip: ask per page and place the boxes on the strip
+      const rects = strip
+        ? joinAcrossPages(strip, (await Promise.all(strip.pages.map(async (_, i) => (await onSuggest(i, source)).map((r) => pageBoxToStrip(strip, i, r))))).flat())
+        : await onSuggest(currentPageIndex, source);
       if (rects.length) {
         // keep ids of existing panels that the suggestion overlaps most, so script/audio survive
         const iou = (a: Rect, b: Rect) => {
@@ -346,7 +384,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
         };
         const free = currentPageRects.filter(r => r.id);
         snapshot();
-        setCurrentPageRects(rects.map(r => {
+        setSorted(rects.map(r => {
           let best = -1, bestIou = 0.5;
           free.forEach((o, i) => { const v = iou(r, o); if (v > bestIou) { bestIou = v; best = i; } });
           if (best < 0) return { ...r };
@@ -372,8 +410,9 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
       if (k === ' ') { e.preventDefault(); setSpaceHeld(true); return; }
       if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
       else if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
-      else if (k === 'enter' || k === 'arrowright' || k === 'pagedown') { e.preventDefault(); handleNextRef.current(); }
-      else if (k === 'arrowleft' || k === 'pageup') { e.preventDefault(); handlePrevRef.current(); }
+      // one long strip: PageUp/PageDown/arrows scroll it, finishing is only the Selesai button
+      else if (!strip && (k === 'enter' || k === 'arrowright' || k === 'pagedown')) { e.preventDefault(); handleNextRef.current(); }
+      else if (!strip && (k === 'arrowleft' || k === 'pageup')) { e.preventDefault(); handlePrevRef.current(); }
       else if ((k === 'delete' || k === 'backspace') && rectsRef.current.length) {
         e.preventDefault();
         const sel = selectedRef.current;
@@ -431,14 +470,22 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
             className="relative shadow-[0_0_100px_rgba(0,0,0,0.5)] bg-white/5 shrink-0"
             style={{ width: dispW, height: natural ? dispH : undefined }}
           >
+            {strip ? (
+              <div ref={(el) => { imgRef.current = el; }} className="pointer-events-none w-full h-full flex flex-col">
+                {strip.pages.map((p, i) => (
+                  <img key={i} src={p.url} draggable={false} className="block w-full shrink-0" style={{ height: `${(p.height / strip.height) * 100}%` }} alt="" />
+                ))}
+              </div>
+            ) : (
             <img 
-              ref={imgRef}
+              ref={(el) => { imgRef.current = el; }}
               src={images[currentPageIndex]} 
               onLoad={(e) => { const t = e.currentTarget; if (t.naturalWidth) setNatural({ w: t.naturalWidth, h: t.naturalHeight }); }}
               draggable={false}
               className="pointer-events-none block w-full h-auto"
               alt="Comic Page"
             />
+            )}
             
             {currentPageRects.map((rect, i) => {
               const sel = selectedIndex === i;
@@ -454,7 +501,8 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
                   height: `${rect.height / 10}%`
                 }}
               >
-                <div className={`absolute -top-3 -left-3 w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold text-white shadow-lg scale-75 origin-top-left pointer-events-none ${sel ? 'bg-amber-500' : 'bg-blue-600'}`}>
+                {/* panel number: inside the box, clear of the corner handle, always on top */}
+                <div className={`absolute top-3 left-4 min-w-8 h-8 px-1.5 rounded-full flex items-center justify-center text-base font-extrabold text-white ring-2 ring-white shadow-[0_2px_10px_rgba(0,0,0,0.7)] pointer-events-none select-none z-30 ${sel ? 'bg-amber-500' : 'bg-blue-600'}`}>
                   {i + 1}
                 </div>
                 
@@ -498,7 +546,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
               <Scissors className="text-white w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-black text-white truncate tracking-tight">Page {currentPageIndex + 1}/{images.length}</h3>
+              <h3 className="text-sm font-black text-white truncate tracking-tight">{strip ? `${strip.pages.length} halaman tersambung` : `Page ${currentPageIndex + 1}/${images.length}`}</h3>
               <span className="text-[8px] font-mono font-bold text-blue-400/60 uppercase tracking-[0.2em]">Manual Snap</span>
             </div>
           </div>
@@ -596,19 +644,19 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
             </div>
 
             <div className="flex bg-white/[0.05] rounded-xl border border-white/5 p-1 gap-1 backdrop-blur-md">
-              <Button 
+              {!strip && <Button 
                 variant="ghost" 
                 disabled={currentPageIndex === 0}
                 onClick={handlePrev}
                 className="text-white/60 hover:text-white hover:bg-white/5 h-10 px-6 font-black uppercase tracking-[0.15em] text-[9px] rounded-lg transition-all disabled:opacity-20"
               >
                 Prev
-              </Button>
+              </Button>}
               <Button 
                 onClick={handleNext}
                 className="bg-blue-600 hover:bg-blue-700 text-white h-10 px-8 font-black uppercase tracking-[0.2em] text-[9px] rounded-lg shadow-xl shadow-blue-500/40 transition-all hover:scale-[1.02] active:scale-[0.98]"
               >
-                {currentPageIndex === images.length - 1 ? (finishLabel || 'Finish') : 'Next'}
+                {currentPageIndex === pageCount - 1 ? (finishLabel || 'Finish') : 'Next'}
               </Button>
             </div>
           </div>

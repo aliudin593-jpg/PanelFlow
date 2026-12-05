@@ -2,7 +2,12 @@
   "voiceStudio": {
     "baseUrl": "http://127.0.0.1:3900/v1",
     "exePath": "C:\\Program Files\\VoiceStudio\\VoiceStudio.exe",
-    "voice": "ca715c94",
+    "voice": "45da16ab",
+    "language": "id",
+    "seed": 58,
+    "refAudio": "D:\\Project\\Claude Video\\Theory of Mungkin\\Suara Voice\\DickyAsli\\ref.wav",
+    "refText": "D:\\Project\\Claude Video\\Theory of Mungkin\\Suara Voice\\DickyAsli\\teks.txt",
+    "classTemperature": 0.6,
     "model": "",
     "speed": 1
   },

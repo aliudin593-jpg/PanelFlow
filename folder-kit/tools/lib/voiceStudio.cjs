@@ -2,6 +2,7 @@
 // through its OpenAI-compatible audio API. Starts VoiceStudio if it is not running.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const path = require('node:path');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const originOf = (u) => { try { return new URL(u).origin; } catch { return 'http://127.0.0.1:3900'; } };
@@ -22,7 +23,7 @@ let failedAt = 0; // one slow start per run: later chapters fail fast instead of
 async function ensureRunning({ baseUrl, exePath }) {
   if (await isUp(baseUrl)) return { started: false };
   if (Date.now() - failedAt < 5 * 60 * 1000) throw new Error('VoiceStudio belum siap. Buka VoiceStudio, tunggu sampai engine-nya siap, lalu buat videonya lagi.');
-  if (!exePath || !fs.existsSync(exePath)) throw new Error(`VoiceStudio tidak berjalan dan aplikasinya tidak ditemukan di "${exePath}". Buka VoiceStudio dulu atau perbaiki lokasinya di Pengaturan AI.`);
+  if (!exePath || !fs.existsSync(exePath)) throw new Error(`VoiceStudio tidak berjalan dan aplikasinya tidak ditemukan di "${exePath}". Buka VoiceStudio dulu, atau perbaiki "voiceStudio.exePath" di tools\\config.json.`);
   spawn(exePath, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
   console.log('Membuka VoiceStudio, menunggu engine siap (maks. 3 menit)...');
   for (let i = 0; i < 90; i++) {
@@ -70,9 +71,36 @@ async function listVoices({ baseUrl, exePath }) {
   return [];
 }
 
+/** Reference clip settings from tools\config.json, or null when not configured. */
+function narratorRef() {
+  const f = path.join(__dirname, '..', 'config.json');
+  const v = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')).voiceStudio || {} : {};
+  if (!v.refAudio) return null;
+  // never fall back to a random voice: a missing reference is an error
+  for (const p of [v.refAudio, v.refText]) if (!p || !fs.existsSync(p)) throw new Error(`Sampel suara narator tidak ditemukan: "${p}". Periksa voiceStudio.refAudio / refText di tools\\config.json.`);
+  return { audio: v.refAudio, text: fs.readFileSync(v.refText, 'utf8').replace(/^\uFEFF/, '').trim(), classTemperature: v.classTemperature };
+}
+
+async function speakFromRef(origin, own, { text, speed, language, seed, num_step, guidance_scale }) {
+  const fd = new FormData();
+  fd.append('text', text);
+  fd.append('ref_audio', new Blob([fs.readFileSync(own.audio)], { type: 'audio/wav' }), 'ref.wav');
+  fd.append('ref_text', own.text);
+  const extra = { language, speed, seed, num_step, guidance_scale, class_temperature: own.classTemperature };
+  for (const [k, val] of Object.entries(extra)) if (val !== undefined && val !== null && val !== '') fd.append(k, String(val));
+  const r = await fetch(`${origin}/generate`, { method: 'POST', body: fd, signal: AbortSignal.timeout(600000) });
+  if (!r.ok) throw new Error(`VoiceStudio gagal membuat suara: ${r.status} ${(await r.text()).slice(0, 300)}`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+}
+
 /** Text -> audio bytes (WAV when the engine supports it). */
 async function speak({ baseUrl, exePath, model, voice, text, speed, apiKey, language, seed, num_step, guidance_scale }) {
   await ensureRunning({ baseUrl, exePath });
+  // One narrator: when config.json has voiceStudio.refAudio, clone from that clip via /generate.
+  // (/v1/audio/speech ignores the seed and, with a profile id, did not use the reference clip.)
+  const own = narratorRef();
+  if (own) return speakFromRef(originOf(baseUrl), own, { text, speed, language, seed, num_step, guidance_scale });
   const base = baseUrl.replace(/\/+$/, '');
   // language + fixed seed keep one consistent voice across all panels (VoiceStudio otherwise varies per request)
   const body = JSON.stringify({ model: model || undefined, voice: voice || undefined, input: text, response_format: 'wav', speed: speed || undefined,

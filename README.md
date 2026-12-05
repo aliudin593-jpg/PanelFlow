@@ -11,7 +11,7 @@ PanelFlow jalan dalam dua bentuk dari kode yang sama:
 | Jalankan | `npm run dev` | `npm run desktop:dev` / installer `.exe` |
 | Simpan project | IndexedDB di browser | Folder biasa di `Documents/PanelFlow` (lihat di bawah) |
 | Ekspor video | Rekam real-time di browser (WebM) | ffmpeg lokal, MP4 H.264, lebih cepat dari real-time |
-| Dataset potongan | IndexedDB | Folder `Documents/PanelFlow/cut-dataset` |
+| Dataset potongan | IndexedDB | Folder tersembunyi `.belajar-potong` di folder PanelFlow |
 | API key Gemini | Diketik tiap sesi | Disimpan terenkripsi (Windows) |
 | Import PDF | Ya | Ya, juga offline |
 
@@ -42,6 +42,20 @@ npm run desktop:build    # folder + installer PanelFlow-Setup-<versi>.exe
 Aplikasinya berupa folder biasa (tidak dipadatkan ke satu file). Jalankan
 `PanelFlow.exe` di dalamnya, atau buat shortcut ke file itu.
 
+## Impor otomatis dari Suwayomi
+
+Chapter yang diunduh di [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) langsung masuk ke Library:
+aplikasi menyalin `<unduhan Suwayomi>\mangas\<Sumber>\<Judul>\<Chapter>\001.webp ...` (atau `<Chapter>.cbz`)
+ke `Panels\<Kategori>\<Judul>\<Chapter>\Asli\page-01.webp ...`, lalu tinggal dipotong (**Muat halaman tersimpan**).
+
+- Dicek saat aplikasi dibuka dan tiap 30 detik. Tombol **Suwayomi** di kanan atas: aktif/mati, folder unduhan,
+  kategori untuk judul baru, **Impor sekarang**, dan "lewati yang sudah terunduh".
+- Folder unduhan dicari otomatis di sebelah folder PanelFlow (`..\Suwayomi\data\downloads`).
+- Judul yang sudah ada di Library tetap di kategorinya. Judul baru memakai ComicInfo dari Suwayomi bila menyebut
+  manga/manhwa/manhua, selain itu kategori pilihanmu.
+- File Suwayomi tidak diubah. Yang sudah diimpor dicatat di `.suwayomi-impor.json`, jadi chapter yang dihapus di
+  PanelFlow tidak muncul lagi.
+
 ## Folder data
 
 Semua hasil kerja disimpan sebagai file biasa di `Documents\PanelFlow`, dengan
@@ -55,7 +69,7 @@ Documents\PanelFlow\
                                  _metadata.txt             judul, caption, hashtag
   Audio\Manga\<Judul>\<Chapter>\001.wav, ...             suara narasi per panel
   Pages\Manga\<Judul>\<Chapter>\page-001.png, ...        halaman komik asli
-  Videos\                                                hasil ekspor video
+  Video\<Kategori>\<Judul>\<Chapter>\                 hasil video
   cut-dataset\                                           data belajar gaya potong
   project\project.json                                   indeks (urutan, pengaturan)
 ```
@@ -141,7 +155,9 @@ Dari data itu aplikasi belajar meniru caramu memotong:
      (Gemini diberi contoh halaman yang sudah kamu potong) untuk halaman yang
      sedang dibuka.
 3. **Makin pintar**: setiap koreksimu terhadap saran juga tersimpan, jadi
-   pelatihan berikutnya belajar dari kesalahannya. Angka *Saran tepat* di dialog
+   pelatihan berikutnya belajar dari kesalahannya. Begitu kamu membetulkan hasil
+   *Gaya Saya* lalu menyimpan, aplikasi langsung belajar ulang, dan halaman yang
+   kamu koreksi dihitung dua kali lebih penting. Angka *Saran tepat* di dialog
    menunjukkan seberapa mirip saran dengan hasil akhirmu.
 
 Alat tambahan:

@@ -29,6 +29,9 @@ export interface VideoJob {
 export interface CutterTarget { panels: string; pages: string; existing: number }
 export interface ExplorerFolder { name: string; path: string; isChapter: boolean; panels: number; pages: number; sub: number; rel?: string; texts?: number; audio?: number; video?: string | null; scriptDone?: boolean }
 export interface ExplorerListing { dir: string; root: string; atRoot: boolean; crumbs: { name: string; path: string }[]; folders: ExplorerFolder[]; here: { panels: number; pages: number; isChapter: boolean } }
+export interface SuwayomiChapter { kategori: string; judul: string; chapter: string; pages: number; dir: string }
+export interface SuwayomiRun { imported: SuwayomiChapter[]; waiting: number; errors: string[]; at: number }
+export interface SuwayomiStatus { dir: string | null; from: 'pilihan' | 'server.conf' | 'tebakan' | null; picked: string | null; enabled: boolean; kategori: string; exists: boolean; pending: number; busy: boolean; last: SuwayomiRun | null }
 export interface DesktopApi {
   isDesktop: true;
   platform: string;
@@ -42,6 +45,7 @@ export interface DesktopApi {
   explorerRename(q: { dir: string; name: string }): Promise<string>;
   explorerTrash(dir: string): Promise<boolean>;
   explorerTrashMany(dirs: string[]): Promise<number>;
+  explorerMove(q: { dirs: string[]; to: string }): Promise<{ moved: { from: string; to: string }[]; skipped: string[] }>;
   explorerSearch(q: string): Promise<ExplorerFolder[]>;
   explorerOpen(dir: string): Promise<string>;
   libraryThumb(dir: string): Promise<string | null>;
@@ -53,7 +57,7 @@ export interface DesktopApi {
   scriptGet(dir: string, opts?: { thumbs?: boolean }): Promise<{ dir: string; label: string; items: { name: string; thumb: string | null; text: string }[] }>;
   scriptSave(q: { dir: string; texts: Record<string, string> }): Promise<number>;
   renderRun(q: { chapters: string[]; merge: boolean; outName?: string }): Promise<{ id: number; chapters: string[] }>;
-  videosList(): Promise<{ name: string; path: string; size: number; mtime: number }[]>;
+  videosList(): Promise<{ name: string; path: string; folder?: string; size: number; mtime: number }[]>;
   videoPlay(p: string): Promise<string>;
   videoReveal(p: string): Promise<boolean>;
   videoTrash(p: string): Promise<boolean>;
@@ -62,6 +66,13 @@ export interface DesktopApi {
   onAgentEvent(cb: (ev: { id: number; type: 'start' | 'text' | 'tool' | 'result' | 'error' | 'end'; text?: string; ok?: boolean; code?: number; chapters?: string[]; logFile?: string; kind?: 'script' | 'full' | 'render' }) => void): () => void;
   inspectFolder(dir: string): Promise<{ chapterDir: string; panels: string; pages: string; existing: number; pagesExisting: number; meta: { kategori: string; judul: string; chapter: string } }>;
   loadPages(dir: string): Promise<string[]>;
+  suwayomiGet(): Promise<SuwayomiStatus>;
+  suwayomiSet(patch: { enabled?: boolean; kategori?: string }): Promise<boolean>;
+  suwayomiChooseDir(): Promise<string | null>;
+  suwayomiAutoDir(): Promise<string | null>;
+  suwayomiRun(): Promise<SuwayomiRun | null>;
+  suwayomiSkipExisting(): Promise<number>;
+  onSuwayomiImported(cb: (ev: { imported: SuwayomiChapter[]; done: boolean }) => void): () => void;
   saveCuts(job: { panelsDir: string; pagesDir: string | null; panels: string[]; pages: string[]; mode: 'replace' | 'append'; meta: Record<string, string> }): Promise<{ written: number; panelsDir: string }>;
   openDir(dir: string): Promise<string>;
   getPaths(): Promise<DesktopPaths>;

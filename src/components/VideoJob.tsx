@@ -51,8 +51,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
       if (kindRef.current === 'script' && ev.code === 0 && jobRef.current) { openReview(jobRef.current.chapters); return; }
       setPhase('done'); setResult((r) => r || { ok: ev.code === 0, text: ev.code === 0 ? 'Selesai.' : `Berhenti (kode ${ev.code}).` });
       const [next, ...rest] = queueRef.current;
-      if (next) { setQ(rest); setTimeout(() => runQueued(next), 1500); }
-      else desktop!.beep3?.(); // beep once, only when everything is finished
+      if (next) { setQ(rest); setTimeout(() => runQueued(next), 1500); } // no beep: Dicky turned it off
     }
     setEvents((cur) => [...cur.slice(-300), ev]);
   }), []);
