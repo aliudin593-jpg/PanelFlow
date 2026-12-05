@@ -4,9 +4,8 @@ Folder ini membuat video narasi komik. Tidak ada API key: **Claude di chat** men
 **VoiceStudio** (aplikasi lokal) membuat suara, **ffmpeg** membuat video. Aplikasi `app\PanelFlow.exe`
 hanya untuk memotong halaman jadi panel.
 
-**Beep:** setiap kali butuh keputusan/izin/jawaban Dicky (mis. "tutup PanelFlow", pilihan, persetujuan),
-bunyikan beep 3x di laptop DULU, baru bertanya. Saat pekerjaan selesai: beep 3x sekali di akhir saja.
-Beep: `powershell -c "1..3|%{[console]::beep(1000,300);sleep -m 150}"`
+**Beep: MATI.** Dicky minta beep dimatikan (5 Des 2026). Jangan bunyikan beep sama sekali, baik saat bertanya
+maupun saat selesai, kecuali Dicky sendiri meminta beep lagi di chat.
 
 ## Susunan folder
 ```
@@ -56,7 +55,7 @@ Id-nya di `voiceStudio.voice` di config.json, dan semua judul di `tools\suara-ju
 kecuali dia sendiri meminta suara lain di chat.
 **Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
-(tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran) + beep, atau
+(tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran), tanpa beep, atau
 laporan gagal kalau perintahnya error.
 **Satu video per chapter:** di folder `Video\...\<Chapter>\` hanya boleh ada satu video. Kalau render ulang,
 PINDAHKAN video lama (dan audio lama chapter itu) ke `_Arsip\` dengan struktur folder yang sama sebelum render;
