@@ -52,10 +52,19 @@ Nama | jenis (tokoh/tempat/benda/kelompok/jurus) | alias, alias | ciri fisik sin
 ## "buat video ..." (jalan di laptop Dicky)
 **Suara:** satu suara saja untuk semua judul: "Narator Indonesia (DickyAsli)" (suara Dicky sendiri, dari
 `D:\Project\Claude Video\Theory of Mungkin\Suara Voice\DickyAsli\ref.wav`; bahasa Indonesia, seed tetap).
+<<<<<<< HEAD
 Id-nya di `voiceStudio.voice` di config.json (`"language": "id"`). Aplikasi dan panelflow.cmd tidak punya pilihan suara lagi:
 `--voice` dan `tools\suara-judul.json` diabaikan. Jangan tanya Dicky soal suara dan jangan memakai suara lain.
 **Render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai. Jangan membaca gambar/frame
 dan jangan memantau keluaran berulang-ulang; cukup laporkan hasil akhirnya (lokasi, durasi, ukuran).
+=======
+Id-nya di `voiceStudio.voice` di config.json, dan semua judul di `tools\suara-judul.json` memakai id yang sama. Jangan tanya Dicky soal suara dan jangan memakai suara lain,
+kecuali dia sendiri meminta suara lain di chat.
+**Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
+memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
+(tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran) + beep, atau
+laporan gagal kalau perintahnya error.
+>>>>>>> origin/desktop-local
 Jalankan dari folder ini (Remote Control):
 ```
 tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter
