@@ -51,8 +51,14 @@ Nama | jenis (tokoh/tempat/benda/kelompok/jurus) | alias, alias | ciri fisik sin
 ## "buat video ..." (jalan di laptop Dicky)
 **Suara:** satu suara saja untuk semua judul: "Narator Indonesia (DickyAsli)" (suara Dicky sendiri, dari
 `D:\Project\Claude Video\Theory of Mungkin\Suara Voice\DickyAsli\ref.wav`; bahasa Indonesia, seed tetap).
-Id-nya di `voiceStudio.voice` di config.json (`"language": "id"`). Aplikasi dan panelflow.cmd tidak punya pilihan suara lagi:
-`--voice` dan `tools\suara-judul.json` diabaikan. Jangan tanya Dicky soal suara dan jangan memakai suara lain.
+Suara SELALU dibuat dari sampel `voiceStudio.refAudio` + `refText` lewat `/generate` VoiceStudio (seed 58,
+classTemperature 0.6, `"language": "id"`). Jangan pakai profil VoiceStudio (`voiceStudio.voice`), `--voice`, atau
+`tools\suara-judul.json`: profil mengabaikan sampel dan menghasilkan suara acak. Kalau refAudio/refText tidak ada,
+berhenti dan laporkan; jangan pakai suara cadangan. Jangan tanya Dicky soal suara.
+**Standar video = Chapter 1 Barbarian** (disetujui Dicky 6 Des 2026): cukup `tools\panelflow.cmd video "<Kategori/Judul/Chapter>"`
+tanpa opsi tambahan, dengan nilai `config.video` sekarang (1920x1080, 30 fps, High, transisi 0.5, gerakan, subtitle,
+kartu judul, minPanelSeconds 2.5, tanpa musik). Cadangannya `tools\config.standar-chapter1.json`. Jangan ubah
+`config.video` kecuali Dicky sendiri yang meminta. Naskah: `_codex.txt` judul + `NN.txt` per panel, Bahasa Indonesia saja.
 **Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
 (tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran), tanpa beep, atau
