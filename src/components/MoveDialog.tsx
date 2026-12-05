@@ -76,7 +76,7 @@ export function MoveDialog({ dirs, onClose, onMoved }: Props) {
           <div className="font-bold">Pindahkan {info.names.length > 1 ? `${info.names.length} ${isChapter ? 'chapter' : 'judul'}` : `"${info.names[0]}"`}</div>
           <button className="ml-auto text-foreground/50 hover:text-foreground" onClick={onClose}><X className="w-4 h-4" /></button>
         </div>
-        <div className="text-xs text-foreground/55">Dari {info.from.join(' / ')}. Teks, Audio{isChapter ? '' : ', dan suara narasi'} ikut dipindah. Tidak ada yang ditimpa.</div>
+        <div className="text-xs text-foreground/55">Dari {info.from.join(' / ')}. Teks, Audio, dan Video ikut dipindah. Tidak ada yang ditimpa.</div>
 
         <div className="space-y-2">
           <div className="text-xs font-semibold text-foreground/60">Ke kategori</div>
