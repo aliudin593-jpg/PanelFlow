@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('panelflow', {
   agentStatus: () => ipcRenderer.invoke('agent:status'),
   agentRun: (q) => ipcRenderer.invoke('agent:run', q),
   agentStop: () => ipcRenderer.invoke('agent:stop'),
+  beep3: () => ipcRenderer.invoke('app:beep3'),
   scriptGet: (dir, opts) => ipcRenderer.invoke('script:get', dir, opts),
   scriptSave: (q) => ipcRenderer.invoke('script:save', q),
   renderRun: (q) => ipcRenderer.invoke('render:run', q),

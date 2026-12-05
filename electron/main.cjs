@@ -310,6 +310,8 @@ function registerIpc() {
     return null;
   };
   const beep3 = () => { let n = 0; const t = setInterval(() => { shell.beep(); if (++n >= 3) clearInterval(t); }, 450); };
+  // the window decides when everything is finished (queue empty, no naskah check waiting) and beeps once
+  ipcMain.handle('app:beep3', () => { beep3(); return true; });
   ipcMain.handle('agent:status', () => ({ claude: findClaude(), running: !!agent }));
   // stop the whole process tree: pf.cjs / claude start ffmpeg and VoiceStudio calls of their own
   const killTree = (proc) => {
@@ -383,7 +385,7 @@ function registerIpc() {
     });
     proc.stderr.on('data', (d) => { fs.appendFileSync(logFile, d); send({ type: 'error', text: d.toString().slice(0, 500) }); });
     proc.on('error', (err) => { send({ type: 'error', text: err.message }); });
-    proc.on('close', (code) => { agent = null; send({ type: 'end', code }); beep3(); });
+    proc.on('close', (code) => { agent = null; send({ type: 'end', code }); });
     proc.stdin.write(prompt); proc.stdin.end();
     return { id, chapters: rels };
   });
@@ -436,7 +438,7 @@ function registerIpc() {
         agent = null;
         const ok = !stopped && !vsFail && outs.length === jobs.length;
         send({ type: 'result', ok, text: ok ? `Video selesai:\n${outs.join('\n')}` : stopped ? 'Dihentikan.' : vsFail ? `${vsFail}${outs.length ? `\nSudah jadi: ${outs.join(', ')}` : ''}` : 'Ada video yang gagal dibuat, lihat log di atas.' });
-        send({ type: 'end', code: ok ? 0 : 1 }); beep3(); return;
+        send({ type: 'end', code: ok ? 0 : 1 }); return;
       }
       const proc = require('node:child_process').spawn(process.execPath, [pf, 'video', ...jobs[i]], { cwd: root(), windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
       agent = { proc, id, stop: () => { stopped = true; } };
