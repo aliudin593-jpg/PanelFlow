@@ -50,9 +50,9 @@ Nama | jenis (tokoh/tempat/benda/kelompok/jurus) | alias, alias | ciri fisik sin
 ```
 
 ## "buat video ..." (jalan di laptop Dicky)
-**Suara:** satu suara saja untuk semua judul: suara Bahasa Indonesia dari
-`Referensi\Suara\Sample Bahasa Indonesia` (id-nya di `voiceStudio.voice` di config.json, dan semua judul di
-`tools\suara-judul.json` memakai id yang sama). Jangan tanya Dicky soal suara dan jangan memakai suara lain,
+**Suara:** satu suara saja untuk semua judul: "Narator Indonesia (DickyAsli)" (suara Dicky sendiri, dari
+`D:\Project\Claude Video\Theory of Mungkin\Suara Voice\DickyAsli\ref.wav`; bahasa Indonesia, seed tetap).
+Id-nya di `voiceStudio.voice` di config.json, dan semua judul di `tools\suara-judul.json` memakai id yang sama. Jangan tanya Dicky soal suara dan jangan memakai suara lain,
 kecuali dia sendiri meminta suara lain di chat.
 **Render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai. Jangan membaca gambar/frame
 dan jangan memantau keluaran berulang-ulang; cukup laporkan hasil akhirnya (lokasi, durasi, ukuran).
