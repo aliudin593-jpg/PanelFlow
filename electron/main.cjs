@@ -440,7 +440,7 @@ function registerIpc() {
         '3. Selesai: tulis ringkasan singkat (chapter apa saja yang naskahnya ditulis).',
       ] : [
         `2. Lalu buat videonya dengan tools\\panelflow.cmd video ${merge && rels.length > 1 ? '(gabungkan semua chapter di atas jadi SATU video, urut seperti daftar)' : '(satu video per chapter)'}${outName ? ` dengan --out "${outName}"` : ''}.`,
-        '   Suara: jangan tanya, panelflow.cmd sudah memakai suara judul dari tools\\suara-judul.json.',
+        '   Suara: jangan tanya, panelflow.cmd selalu memakai satu suara Narator Indonesia dari tools\\config.json.',
         '3. Selesai: tulis ringkasan singkat (chapter apa saja, lokasi file video).',
       ]),
       'Jangan bertanya apa pun: tidak ada orang yang bisa menjawab. Kalau ada yang tidak bisa dikerjakan, tulis alasannya di ringkasan.',

@@ -12,7 +12,6 @@ import { desktop } from './services/desktop';
 import { recordPageCuts, suggestionWasFixed, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
 import { LibraryView } from './components/LibraryView';
-import { VoicePicker } from './components/VoicePicker';
 import { VideoJob } from './components/VideoJob';
 import { VideosView } from './components/VideosView';
 import { SuwayomiImport } from './components/SuwayomiImport';
@@ -379,7 +378,6 @@ export default function CutterApp() {
                 : <input value={chapterName} onChange={(e) => setChapterName(e.target.value)} className="h-9 w-40 px-3 rounded-lg bg-background border border-border text-sm outline-none focus:border-blue-500" />}
               <span className="text-xs text-foreground/45">{selectedChapter ? '(klik kartunya lagi untuk batal)' : 'folder dibuat otomatis saat disimpan'}</span>
               {target && target.existing > 0 && <span className="text-xs text-amber-400">sudah ada {target.existing} panel</span>}
-              <div className="ml-auto"><VoicePicker titleDir={titleDir} /></div>
             </div>
           ) : (
             <div className="rounded-2xl border border-dashed border-border px-4 py-3 text-sm text-foreground/50">Masukkan halaman lalu klik <b>Mulai Potong</b>. Judul dan chapter tujuan dipilih saat menyimpan (atau buka dulu judulnya di Library di atas).</div>
