@@ -167,8 +167,32 @@ function buildFfmpegArgs(job) {
 }
 
 /** Runs ffmpeg; onProgress receives 0..1. */
+// Windows limits a command line to ~32k characters: a long filter graph (many panels, long
+// paths) goes into a file instead. ffmpeg >= 7 reads it with -/filter_complex, older ones with -filter_complex_script.
+const ffVersion = new Map();
+function ffmpegMajor(ffmpegPath) {
+  if (!ffVersion.has(ffmpegPath)) {
+    let v = 0;
+    try { v = parseInt((/ffmpeg version n?(\d+)/.exec(require('node:child_process').execFileSync(ffmpegPath, ['-version'], { encoding: 'utf8', windowsHide: true })) || [])[1] || '0', 10); } catch { /* unknown */ }
+    ffVersion.set(ffmpegPath, v);
+  }
+  return ffVersion.get(ffmpegPath);
+}
+function graphToFile(job, args) {
+  const i = args.indexOf('-filter_complex');
+  if (i < 0 || args.join(' ').length < 8000) return args;
+  const file = job.outPath.replace(/\.[^.\\/]+$/, '') + '.filtergraph.txt';
+  require('node:fs').writeFileSync(file, args[i + 1]);
+  const out = [...args];
+  if (ffmpegMajor(job.ffmpegPath) >= 7) out.splice(i, 2, '-/filter_complex', file);
+  else out.splice(i, 2, '-filter_complex_script', file);
+  return out;
+}
+
 function renderVideo(job, onProgress = () => {}) {
-  const { args, total } = buildFfmpegArgs(job);
+  const built = buildFfmpegArgs(job);
+  const total = built.total;
+  const args = graphToFile(job, built.args);
   return new Promise((resolve, reject) => {
     const proc = spawn(job.ffmpegPath, args, { windowsHide: true });
     let stderr = '';
@@ -221,4 +245,4 @@ async function concatParts({ ffmpegPath, parts, outPath, workDir, musicPath, mus
   ]);
 }
 
-module.exports = { planTimeline, buildFfmpegArgs, renderVideo, concatParts, motionFilter, TRANSITIONS, MOTIONS };
+module.exports = { graphToFile, planTimeline, buildFfmpegArgs, renderVideo, concatParts, motionFilter, TRANSITIONS, MOTIONS };
