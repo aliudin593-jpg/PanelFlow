@@ -58,6 +58,9 @@ kecuali dia sendiri meminta suara lain di chat.
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
 (tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran) + beep, atau
 laporan gagal kalau perintahnya error.
+**Satu video per chapter:** di folder `Video\...\<Chapter>\` hanya boleh ada satu video. Kalau render ulang,
+PINDAHKAN video lama (dan audio lama chapter itu) ke `_Arsip\` dengan struktur folder yang sama sebelum render;
+jangan simpan salinan "(lama)" di folder Video, dan jangan menghapus apa pun.
 Jalankan dari folder ini (Remote Control):
 ```
 tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter
