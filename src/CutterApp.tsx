@@ -7,6 +7,7 @@ import { Scissors, FolderOpen, Upload, Brain, Save, Loader2, FolderInput, Rotate
 import { Button } from '@/components/ui/button';
 import { ManualPanelSelector } from './components/ManualPanelSelector';
 import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing';
+import { stripLayout, cropStrip, boxesPerPage, type StripLayout } from './services/stitch';
 import { desktop } from './services/desktop';
 import { recordPageCuts, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
@@ -45,6 +46,8 @@ export default function CutterApp() {
   // chapter progress badges change when a video job ends
   useEffect(() => desktop?.onAgentEvent((ev) => { if (ev.type === 'end') setLibKey((k) => k + 1); }), []);
   const [cutting, setCutting] = useState(false);
+  // all pages joined into one strip with no gap while cutting
+  const [strip, setStrip] = useState<StripLayout | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [target, setTarget] = useState<{ chapterDir: string; panels: string; pages: string; existing: number } | null>(null);
   const [mode, setMode] = useState<'replace' | 'append'>('replace');
@@ -196,14 +199,21 @@ export default function CutterApp() {
       setMeta(t.meta);
       setPages(urls);
       setPending(null);
-      setCutting(true);
+      await openCutter(urls);
     } catch (e: any) {
       toast.error('Gagal memuat: ' + (e?.message || e));
     } finally { setBusy(null); }
   };
+  const openCutter = async (urls: string[] = pages) => {
+    setBusy('Menyambung halaman...');
+    try { setStrip(urls.length > 1 ? await stripLayout(urls) : null); }
+    catch { setStrip(null); }
+    finally { setBusy(null); }
+    setCutting(true);
+  };
   const startCutting = () => {
     if (!pages.length) { toast.error('Tambahkan halaman dulu.'); return; }
-    setCutting(true);
+    openCutter();
   };
 
   const suggest = async (pageIndex: number) => {
@@ -216,9 +226,15 @@ export default function CutterApp() {
     setCutting(false);
     setBusy('Memotong gambar...');
     try {
-      const ordered = [...rectsByPage].sort((a, b) => a.pageIndex - b.pageIndex);
+      let ordered = [...rectsByPage].sort((a, b) => a.pageIndex - b.pageIndex);
       const panels: string[] = [];
-      for (const pg of ordered) for (const r of pg.rects) {
+      if (strip) {
+        // boxes are on the joined strip: cut across page borders, then note them per page for learning
+        const boxes = ordered.flatMap((pg) => pg.rects);
+        for (const r of boxes) { const c = await cropStrip(strip, r); if (c) panels.push(c); }
+        ordered = boxesPerPage(strip, boxes);
+        meta = { suggestions: {} };
+      } else for (const pg of ordered) for (const r of pg.rects) {
         const c = await cropImage(pages[pg.pageIndex], r);
         if (c) panels.push(c);
       }
@@ -304,7 +320,7 @@ export default function CutterApp() {
   if (cutting) {
     return (
       <div className="fixed inset-0 bg-black">
-        <ManualPanelSelector images={pages} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" />
+        <ManualPanelSelector images={pages} strip={strip ?? undefined} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" />
       </div>
     );
   }
