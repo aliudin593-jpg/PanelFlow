@@ -9,6 +9,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const cutDataset = require('./lib/cutDataset.cjs');
 const folderLearn = require('./lib/folderLearn.cjs');
+const suwayomi = require('./lib/suwayomiImport.cjs');
+const { followMoves, organizeVideos } = require('./lib/followMoves.cjs');
 
 const isDev = !app.isPackaged && !!process.env.VITE_DEV_SERVER_URL;
 const IMG = /\.(png|jpe?g|webp)$/i;
@@ -23,7 +25,8 @@ function defaultRoot() {
   if (app.isPackaged) return path.dirname(path.dirname(process.execPath));
   return process.env.PANELFLOW_ROOT || path.join(app.getPath('documents'), 'PanelFlow');
 }
-const root = () => readSettings().root || defaultRoot();
+// a main folder that was moved or renamed falls back to the folder the app sits in
+const root = () => { const r = readSettings().root; return r && fs.existsSync(r) ? r : defaultRoot(); };
 const POT = 'Potongan';
 const ASLI = 'Asli';
 const datasetDir = () => path.join(root(), '.belajar-potong');
@@ -113,6 +116,45 @@ function createWindow() {
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 }
 
+// ---------------- Suwayomi: chapters downloaded there appear in the Library by themselves
+const suwaCfg = () => {
+  const s = readSettings().suwayomi || {};
+  // read fresh each time: follows Suwayomi's own download folder setting when it is moved
+  const r = suwayomi.resolveDownloadsDir(root(), s.dir);
+  return { dir: r.dir, from: r.from, picked: s.dir || null, enabled: s.enabled !== false && !!r.dir, kategori: s.kategori || 'Manhwa' };
+};
+let suwaBusy = false, suwaTimer = null, suwaLast = null;
+const broadcast = (ch, data) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(ch, data); };
+/** Import a few chapters at a time so the window stays responsive; keeps going until nothing is left. */
+async function suwayomiRun(force) {
+  // titles moved/renamed in Explorer: Teks, Audio and the title voice follow Panels
+  try { const m = [...followMoves(root()), ...organizeVideos(root())]; if (m.length) console.log('[PanelFlow] ikut dipindah:', m.join(', ')); } catch { /* ignore */ }
+  const cfg = suwaCfg();
+  if (suwaBusy || !cfg.dir || (!cfg.enabled && !force)) return suwaLast;
+  suwaBusy = true;
+  const total = { imported: [], waiting: 0, errors: [], at: Date.now() };
+  try {
+    for (;;) {
+      const r = suwayomi.importNew({ root: root(), downloads: cfg.dir, kategori: cfg.kategori, limit: 3 });
+      total.imported.push(...r.imported);
+      total.waiting = r.waiting;
+      total.errors.push(...r.errors);
+      if (r.imported.length) broadcast('suwayomi:imported', { imported: r.imported, done: !r.more });
+      if (!r.more) break;
+      await new Promise((ok) => setTimeout(ok, 30));
+    }
+  } catch (e) { total.errors.push(e.message); }
+  finally { suwaBusy = false; }
+  if (total.errors.length) console.warn('[PanelFlow] impor Suwayomi:', total.errors.join('; '));
+  suwaLast = total;
+  return total;
+}
+function suwayomiSchedule() {
+  clearInterval(suwaTimer);
+  suwaTimer = setInterval(() => { suwayomiRun(false).catch(() => {}); }, 30000);
+  setTimeout(() => { suwayomiRun(false).catch(() => {}); }, 3000);
+}
+
 function registerIpc() {
   ipcMain.handle('cutter:info', () => {
     const r = root();
@@ -143,8 +185,8 @@ function registerIpc() {
     const count = (dir, re) => { try { return fs.readdirSync(dir).filter((f) => re.test(f) && (!/\.txt$/i.test(f) || fs.statSync(path.join(dir, f)).size > 2)).length; } catch { return 0; } };
     const texts = count(path.join(root(), 'Teks', ...parts), /^[^_].*\.txt$/i);
     const audio = count(path.join(root(), 'Audio', ...parts), /\.(wav|mp3)$/i);
-    const vid = path.join(root(), 'Video', videoNameFor(parts) + '.mp4');
-    return { texts, audio, video: fs.existsSync(vid) ? vid : null, scriptDone: panels > 0 && texts >= panels };
+    const vid = [path.join(root(), 'Video', ...parts, videoNameFor(parts) + '.mp4'), path.join(root(), 'Video', videoNameFor(parts) + '.mp4')].find((f) => fs.existsSync(f));
+    return { texts, audio, video: vid || null, scriptDone: panels > 0 && texts >= panels };
   };
   const folderInfo = (dir, name) => {
     const full = path.join(dir, name);
@@ -207,6 +249,53 @@ function registerIpc() {
     for (const p of ps) await shell.trashItem(p);
     return ps.length;
   });
+  /**
+   * Move titles to another Kategori, or chapters to another title. Teks and Audio of the same
+   * Kategori\Judul(\Chapter) and the voice per title move along. Never overwrites: a name that is
+   * already taken at the destination is skipped and reported.
+   */
+  ipcMain.handle('explorer:move', (_e, { dirs, to }) => {
+    const base = path.resolve(panelsRoot());
+    const relOf = (abs) => path.relative(base, abs).split(/[\\/]+/).filter(Boolean);
+    const dest = inside(to);
+    const destRel = relOf(dest);
+    if (!destRel.length || destRel.length > 2) throw new Error('Tujuan harus Kategori atau Judul');
+    destRel.forEach((n, i) => { destRel[i] = safeName(n, ''); if (!destRel[i]) throw new Error('Nama tujuan kosong'); });
+    const moved = [], skipped = [];
+    const voiceFile = path.join(toolsDir(), 'suara-judul.json');
+    const voices = readJson(voiceFile, {});
+    let voicesChanged = false;
+    for (const d of dirs || []) {
+      const src = inside(d);
+      const rel = relOf(src);
+      const name = rel[rel.length - 1];
+      if (rel.length !== destRel.length + 1) { skipped.push(`${name}: ${rel.length === 2 ? 'judul hanya bisa dipindah ke kategori' : rel.length === 3 ? 'chapter hanya bisa dipindah ke judul' : 'kategori tidak bisa dipindah'}`); continue; }
+      const newRel = [...destRel, name];
+      if (newRel.join('/').toLowerCase() === rel.join('/').toLowerCase()) continue;
+      const taken = ['Panels', 'Teks', 'Audio', 'Video'].some((t) => fs.existsSync(path.join(root(), t, ...newRel)) && fs.existsSync(path.join(root(), t, ...rel)));
+      if (taken) { skipped.push(`${name}: sudah ada "${name}" di ${destRel.join(' / ')}`); continue; }
+      try {
+        for (const t of ['Panels', 'Teks', 'Audio', 'Video']) {
+          const from = path.join(root(), t, ...rel), dst = path.join(root(), t, ...newRel);
+          if (!fs.existsSync(from)) continue;
+          fs.mkdirSync(path.dirname(dst), { recursive: true });
+          fs.renameSync(from, dst);
+          // remove a Judul folder left empty in Teks/Audio after moving its last chapter
+          if (t !== 'Panels' && rel.length === 3) { try { if (!fs.readdirSync(path.dirname(from)).length) fs.rmdirSync(path.dirname(from)); } catch { /* ignore */ } }
+        }
+        if (rel.length === 2) {
+          const oldKey = rel.join('/'), newKey = newRel.join('/');
+          if (voices[oldKey] && !voices[newKey]) { voices[newKey] = voices[oldKey]; delete voices[oldKey]; voicesChanged = true; }
+        }
+        const st = readSettings();
+        const oldAbs = src, newAbs = path.join(base, ...newRel);
+        if (st.lastSaveDir && st.lastSaveDir.toLowerCase().startsWith(oldAbs.toLowerCase())) writeSettings({ ...st, lastSaveDir: newAbs + st.lastSaveDir.slice(oldAbs.length) });
+        moved.push({ from: src, to: newAbs });
+      } catch (e) { skipped.push(`${name}: ${e.code === 'EBUSY' || e.code === 'EPERM' ? 'sedang dipakai program lain, tutup dulu foldernya' : e.message}`); }
+    }
+    if (voicesChanged) { fs.mkdirSync(toolsDir(), { recursive: true }); fs.writeFileSync(voiceFile, JSON.stringify(voices, null, 2)); }
+    return { moved, skipped };
+  });
   ipcMain.handle('explorer:search', (_e, q) => {
     const needle = String(q || '').trim().toLowerCase();
     if (!needle) return [];
@@ -242,7 +331,12 @@ function registerIpc() {
     if (thumbCache.has(key)) return thumbCache.get(key);
     try {
       let img = nativeImage.createFromPath(f);
-      if (img.isEmpty()) return null;
+      // nativeImage cannot read WebP (Suwayomi pages): send the file, the window makes the small cover
+      if (img.isEmpty()) {
+        const ext = path.extname(f).slice(1).toLowerCase();
+        if (!/^(webp|gif|avif)$/.test(ext) || fs.statSync(f).size > 30 * 1024 * 1024) return null;
+        return `data:image/${ext};base64,${fs.readFileSync(f).toString('base64')}`;
+      }
       const { width, height } = img.getSize();
       // long webtoon strips: keep the top part so the cover is not a thin line
       const h = Math.min(height, Math.round(width * 1.4));
@@ -346,7 +440,7 @@ function registerIpc() {
         '3. Selesai: tulis ringkasan singkat (chapter apa saja yang naskahnya ditulis).',
       ] : [
         `2. Lalu buat videonya dengan tools\\panelflow.cmd video ${merge && rels.length > 1 ? '(gabungkan semua chapter di atas jadi SATU video, urut seperti daftar)' : '(satu video per chapter)'}${outName ? ` dengan --out "${outName}"` : ''}.`,
-        '   Suara: jangan tanya, panelflow.cmd sudah memakai suara judul dari tools\\suara-judul.json.',
+        '   Suara: jangan tanya, panelflow.cmd selalu memakai satu suara Narator Indonesia dari tools\\config.json.',
         '3. Selesai: tulis ringkasan singkat (chapter apa saja, lokasi file video).',
       ]),
       'Jangan bertanya apa pun: tidak ada orang yang bisa menjawab. Kalau ada yang tidak bisa dikerjakan, tulis alasannya di ringkasan.',
@@ -463,9 +557,20 @@ function registerIpc() {
   const insideVideo = (p) => { const r = path.resolve(p); if (!r.toLowerCase().startsWith(path.resolve(videoDir()).toLowerCase() + path.sep)) throw new Error('Di luar folder Video'); return r; };
   ipcMain.handle('videos:list', () => {
     const d = videoDir();
-    let files = [];
-    try { files = fs.readdirSync(d).filter((f) => /\.(mp4|mkv|mov|webm)$/i.test(f)); } catch { /* none yet */ }
-    return files.map((f) => { const st = fs.statSync(path.join(d, f)); return { name: f, path: path.join(d, f), size: st.size, mtime: st.mtimeMs }; }).sort((a, b) => b.mtime - a.mtime);
+    // Video\<Kategori>\<Judul>\<Chapter>\file.mp4 (and older videos loose in Video\)
+    const files = [];
+    const walk = (dir, depth) => {
+      let ents = [];
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const en of ents) {
+        if (en.name.startsWith('.')) continue;
+        const f = path.join(dir, en.name);
+        if (en.isDirectory()) { if (depth < 4) walk(f, depth + 1); }
+        else if (/\.(mp4|mkv|mov|webm)$/i.test(en.name)) files.push(f);
+      }
+    };
+    walk(d, 0);
+    return files.map((f) => { const st = fs.statSync(f); return { name: path.basename(f), path: f, folder: path.relative(d, path.dirname(f)), size: st.size, mtime: st.mtimeMs }; }).sort((a, b) => b.mtime - a.mtime);
   });
   ipcMain.handle('videos:play', (_e, p) => shell.openPath(insideVideo(p)));
   ipcMain.handle('videos:reveal', (_e, p) => { shell.showItemInFolder(insideVideo(p)); return true; });
@@ -589,12 +694,40 @@ function registerIpc() {
     return `data:${ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : `image/${ext}`};base64,${fs.readFileSync(abs).toString('base64')}`;
   });
   ipcMain.handle('cuts:recordImported', (_e, records) => cutDataset.appendCutRecords(datasetDir(), records, { skipSame: true }));
+  // Suwayomi import settings and "Impor sekarang"
+  ipcMain.handle('suwayomi:get', () => {
+    const cfg = suwaCfg();
+    let pending = 0, exists = false;
+    try { exists = !!cfg.dir && fs.existsSync(suwayomi.mangasDir(cfg.dir)); if (exists) pending = suwayomi.pendingCount(root(), cfg.dir); } catch { /* ignore */ }
+    return { ...cfg, exists, pending, busy: suwaBusy, last: suwaLast };
+  });
+  ipcMain.handle('suwayomi:set', (_e, patch) => {
+    const st = readSettings();
+    const cur = st.suwayomi || {};
+    const next = { ...cur };
+    if ('enabled' in patch) next.enabled = !!patch.enabled;
+    if ('kategori' in patch) next.kategori = safeName(patch.kategori, 'Manhwa');
+    writeSettings({ ...st, suwayomi: next });
+    if (next.enabled !== false) setTimeout(() => { suwayomiRun(false).catch(() => {}); }, 200);
+    return true;
+  });
+  ipcMain.handle('suwayomi:chooseDir', async () => {
+    const r = await dialog.showOpenDialog({ title: 'Pilih folder unduhan Suwayomi (biasanya ...\\Suwayomi\\data\\downloads)', defaultPath: suwaCfg().dir || root(), properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const st = readSettings();
+    writeSettings({ ...st, suwayomi: { ...(st.suwayomi || {}), dir: r.filePaths[0] } });
+    return r.filePaths[0];
+  });
+  ipcMain.handle('suwayomi:autoDir', () => { const st = readSettings(); const sw = { ...(st.suwayomi || {}) }; delete sw.dir; writeSettings({ ...st, suwayomi: sw }); return suwaCfg().dir; });
+  ipcMain.handle('suwayomi:run', () => suwayomiRun(true));
+  ipcMain.handle('suwayomi:skipExisting', () => { const cfg = suwaCfg(); return cfg.dir ? suwayomi.markAllSeen(root(), cfg.dir) : 0; });
 }
 
 app.whenReady().then(() => {
   try { const m = migrateLayout(root()); if (m.length) console.log('[PanelFlow] dirapikan:', m.join(', ')); } catch { /* ignore */ }
   registerIpc();
   createWindow();
+  suwayomiSchedule();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

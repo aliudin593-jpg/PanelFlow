@@ -7,13 +7,14 @@ import { Scissors, FolderOpen, Upload, Brain, Save, Loader2, FolderInput, Rotate
 import { Button } from '@/components/ui/button';
 import { ManualPanelSelector } from './components/ManualPanelSelector';
 import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing';
+import { stripLayout, cropStrip, boxesPerPage, type StripLayout } from './services/stitch';
 import { desktop } from './services/desktop';
-import { recordPageCuts, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
+import { recordPageCuts, suggestionWasFixed, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
 import { LibraryView } from './components/LibraryView';
-import { VoicePicker } from './components/VoicePicker';
 import { VideoJob } from './components/VideoJob';
 import { VideosView } from './components/VideosView';
+import { SuwayomiImport } from './components/SuwayomiImport';
 import type { ExplorerListing } from './services/desktop';
 
 type Rects = { pageIndex: number; rects: { x: number; y: number; width: number; height: number }[] }[];
@@ -44,6 +45,10 @@ export default function CutterApp() {
   // chapter progress badges change when a video job ends
   useEffect(() => desktop?.onAgentEvent((ev) => { if (ev.type === 'end') setLibKey((k) => k + 1); }), []);
   const [cutting, setCutting] = useState(false);
+  // all pages joined into one strip with no gap while cutting
+  const [strip, setStrip] = useState<StripLayout | null>(null);
+  // the chapter's Asli folder the pages were loaded from: saving must not copy them into it again
+  const [pagesFrom, setPagesFrom] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [target, setTarget] = useState<{ chapterDir: string; panels: string; pages: string; existing: number } | null>(null);
   const [mode, setMode] = useState<'replace' | 'append'>('replace');
@@ -62,7 +67,8 @@ export default function CutterApp() {
   }, []);
 
   const [openAfterSave, setOpenAfterSave] = useState(() => localStorage.getItem(LS_OPEN) === '1');
-  const movePage = (i: number, d: number) => setPages((p) => {
+  const movePage = (i: number, d: number) => { setPagesFrom(null); movePageRaw(i, d); };
+  const movePageRaw = (i: number, d: number) => setPages((p) => {
     const j = i + d;
     if (j < 0 || j >= p.length) return p;
     const n = [...p]; [n[i], n[j]] = [n[j], n[i]]; return n;
@@ -140,6 +146,7 @@ export default function CutterApp() {
         else if (f.type.startsWith('image/')) out.push(await fileToBase64(f));
       }
       setPages((p) => [...p, ...out]);
+      setPagesFrom(null);
       toast.success(`${out.length} halaman ditambahkan`);
     } catch (e: any) {
       toast.error('Gagal memuat: ' + (e?.message || e));
@@ -168,6 +175,7 @@ export default function CutterApp() {
     if (!urls.length) { toast.info('Belum ada halaman asli di chapter ini.'); return; }
     setMeta(t.meta);
     setPages(urls);
+    setPagesFrom(t.pages);
     toast.success(`${urls.length} halaman asli dimuat`);
   };
 
@@ -181,9 +189,36 @@ export default function CutterApp() {
     fileRef.current?.click();
     setTimeout(() => dropRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 200);
   };
+  // "Potong" on a chapter card / double-click: its original pages go straight into the cutter
+  const cutChapter = async (dir: string) => {
+    if (!desktop) return;
+    setBusy('Memuat halaman...');
+    try {
+      const t = await desktop.inspectFolder(dir);
+      const urls = await desktop.loadPages(t.pages);
+      if (!urls.length) { toast.info('Belum ada halaman asli di chapter ini.'); return; }
+      setSelectedChapter(t.chapterDir);
+      setTarget(t);
+      setMode(t.existing ? 'append' : 'replace');
+      setMeta(t.meta);
+      setPages(urls);
+      setPagesFrom(t.pages);
+      setPending(null);
+      await openCutter(urls);
+    } catch (e: any) {
+      toast.error('Gagal memuat: ' + (e?.message || e));
+    } finally { setBusy(null); }
+  };
+  const openCutter = async (urls: string[] = pages) => {
+    setBusy('Menyambung halaman...');
+    try { setStrip(urls.length > 1 ? await stripLayout(urls) : null); }
+    catch { setStrip(null); }
+    finally { setBusy(null); }
+    setCutting(true);
+  };
   const startCutting = () => {
     if (!pages.length) { toast.error('Tambahkan halaman dulu.'); return; }
-    setCutting(true);
+    openCutter();
   };
 
   const suggest = async (pageIndex: number) => {
@@ -196,9 +231,20 @@ export default function CutterApp() {
     setCutting(false);
     setBusy('Memotong gambar...');
     try {
-      const ordered = [...rectsByPage].sort((a, b) => a.pageIndex - b.pageIndex);
+      let ordered = [...rectsByPage].sort((a, b) => a.pageIndex - b.pageIndex);
       const panels: string[] = [];
-      for (const pg of ordered) for (const r of pg.rects) {
+      if (strip) {
+        // boxes are on the joined strip: cut across page borders, then note them per page for learning
+        const boxes = ordered.flatMap((pg) => pg.rects);
+        for (const r of boxes) { const c = await cropStrip(strip, r); if (c) panels.push(c); }
+        ordered = boxesPerPage(strip, boxes);
+        // Gaya Saya on the strip: its boxes are strip boxes too; split them the same way so each
+        // page keeps "what Gaya Saya guessed" next to "what Dicky kept" (the correction to learn from)
+        const sg = Object.values(meta.suggestions).pop();
+        const perPage: Pending['suggestions'] = {};
+        if (sg) for (const pg of boxesPerPage(strip, sg.rects)) perPage[pg.pageIndex] = { source: sg.source, rects: pg.rects };
+        meta = { suggestions: perPage };
+      } else for (const pg of ordered) for (const r of pg.rects) {
         const c = await cropImage(pages[pg.pageIndex], r);
         if (c) panels.push(c);
       }
@@ -219,7 +265,7 @@ export default function CutterApp() {
     try {
       const usedPages = [...new Set(pending.rects.filter((r) => r.rects.length).map((r) => r.pageIndex))].sort((a, b) => a - b);
       const res = await desktop!.saveCuts({
-        panelsDir: target.panels, pagesDir: target.pages, panels: pending.panels,
+        panelsDir: target.panels, pagesDir: pagesFrom && pagesFrom === target.pages ? null : target.pages, panels: pending.panels,
         pages: mode === 'append' ? usedPages.map((i) => pages[i]) : pages, mode,
         meta: { ...meta, chapterDir: target.chapterDir },
       });
@@ -232,10 +278,17 @@ export default function CutterApp() {
         mode: 'full', category: meta.kategori, titleName: meta.judul, chapterName: meta.chapter,
       });
       const sum = await datasetSummary();
-      if (n && sum.pages >= 3 && Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10)) {
+      // a Gaya Saya guess that Dicky fixed is the best lesson: learn from it straight away
+      const corrected = pending.rects.some((r) => {
+        const sg = pending.suggestions[r.pageIndex];
+        return sg && suggestionWasFixed(sg.rects, r.rects);
+      });
+      if (n && sum.pages >= 3 && (corrected || Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10))) {
         setBusy('Belajar gaya potong...');
         const prof = await trainCutStyle();
-        toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
+        toast.success(corrected
+          ? `Koreksi Gaya Saya dicatat & dipelajari: kemiripan ${Math.round(prof.score * 100)}%`
+          : `Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
       }
       const savedTitle = saveTitleDir;
       toast.success(`${res.written} panel tersimpan`, {
@@ -247,6 +300,7 @@ export default function CutterApp() {
       setPending(null);
       setTarget(null);
       setPages([]);
+      setPagesFrom(null);
       setSelectedChapter(null);
       if (!titleDir && pickTitleDir) { setLibDir(pickTitleDir); setPick({ kategori: pick.kategori, judul: '' }); }
       setLibKey((k) => k + 1);
@@ -284,7 +338,7 @@ export default function CutterApp() {
   if (cutting) {
     return (
       <div className="fixed inset-0 bg-black">
-        <ManualPanelSelector images={pages} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" />
+        <ManualPanelSelector images={pages} strip={strip ?? undefined} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" />
       </div>
     );
   }
@@ -304,6 +358,7 @@ export default function CutterApp() {
         <div className="ml-auto flex items-center gap-2 text-xs text-foreground/50">
           <span title="Folder utama">{info?.root}</span>
           <Button size="sm" variant="ghost" onClick={async () => { if (await desktop!.chooseRoot()) refresh(); }}>Ganti</Button>
+          <SuwayomiImport onImported={() => setLibKey((k) => k + 1)} />
           <Button size="sm" variant={showSide ? 'secondary' : 'ghost'} onClick={toggleSide} title="Pintasan, belajar gaya potong, bantuan"><Brain className="w-4 h-4 mr-1" />Bantuan</Button>
         </div>
       </header>
@@ -313,7 +368,7 @@ export default function CutterApp() {
           <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
           {page === 'videos' && <VideosView />}
           <div className={page === 'videos' ? 'hidden' : 'space-y-5'}>
-          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
+          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} onCutChapter={cutChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
 
           {titleDir ? (
             <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">
@@ -323,7 +378,6 @@ export default function CutterApp() {
                 : <input value={chapterName} onChange={(e) => setChapterName(e.target.value)} className="h-9 w-40 px-3 rounded-lg bg-background border border-border text-sm outline-none focus:border-blue-500" />}
               <span className="text-xs text-foreground/45">{selectedChapter ? '(klik kartunya lagi untuk batal)' : 'folder dibuat otomatis saat disimpan'}</span>
               {target && target.existing > 0 && <span className="text-xs text-amber-400">sudah ada {target.existing} panel</span>}
-              <div className="ml-auto"><VoicePicker titleDir={titleDir} /></div>
             </div>
           ) : (
             <div className="rounded-2xl border border-dashed border-border px-4 py-3 text-sm text-foreground/50">Masukkan halaman lalu klik <b>Mulai Potong</b>. Judul dan chapter tujuan dipilih saat menyimpan (atau buka dulu judulnya di Library di atas).</div>
@@ -344,7 +398,7 @@ export default function CutterApp() {
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-sm">
                 <b>{pages.length} halaman</b>
-                <Button size="sm" variant="ghost" onClick={() => setPages([])}><RotateCcw className="w-3.5 h-3.5 mr-1" />Kosongkan</Button>
+                <Button size="sm" variant="ghost" onClick={() => { setPages([]); setPagesFrom(null); }}><RotateCcw className="w-3.5 h-3.5 mr-1" />Kosongkan</Button>
               </div>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-3">
                 {pages.map((p, i) => (
@@ -353,7 +407,7 @@ export default function CutterApp() {
                     <div className="absolute top-1 left-1 text-[10px] font-bold bg-black/70 text-white rounded px-1.5">{i + 1}</div>
                     <div className="absolute inset-x-0 bottom-0 flex justify-between bg-black/70 opacity-0 group-hover:opacity-100 transition-opacity">
                       <button className="px-2 py-1 text-white text-xs disabled:opacity-30" disabled={i === 0} onClick={() => movePage(i, -1)} title="Geser ke kiri">◀</button>
-                      <button className="px-2 py-1 text-red-300 text-xs" onClick={() => setPages((ps) => ps.filter((_, j) => j !== i))} title="Hapus halaman ini">✕</button>
+                      <button className="px-2 py-1 text-red-300 text-xs" onClick={() => { setPages((ps) => ps.filter((_, j) => j !== i)); setPagesFrom(null); }} title="Hapus halaman ini">✕</button>
                       <button className="px-2 py-1 text-white text-xs disabled:opacity-30" disabled={i === pages.length - 1} onClick={() => movePage(i, 1)} title="Geser ke kanan">▶</button>
                     </div>
                   </div>
@@ -431,6 +485,14 @@ export default function CutterApp() {
               <div className="rounded-xl bg-foreground/5 p-2"><div className="text-[10px] text-foreground/40">Halaman</div><div className="text-lg font-bold">{summary?.pages ?? 0}</div></div>
               <div className="rounded-xl bg-foreground/5 p-2"><div className="text-[10px] text-foreground/40">Saran tepat</div><div className="text-lg font-bold">{summary?.suggestionAccuracy == null ? '–' : `${Math.round(summary.suggestionAccuracy * 100)}%`}</div></div>
             </div>
+            {summary && <div className="text-xs text-foreground/60 space-y-1">
+              <div>Dipelajari dari <b className="text-foreground">{summary.learnedCorrections}</b> koreksi Gaya Saya
+                {summary.corrections > summary.learnedCorrections && <span className="text-amber-400"> · {summary.corrections - summary.learnedCorrections} menunggu dilatih</span>}</div>
+              <div>Terakhir dilatih: <b className="text-foreground">{summary.trainedAt ? new Date(summary.trainedAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : 'belum pernah'}</b></div>
+              {summary.accuracyHistory.length > 1 && <div title="Saran tepat dari waktu ke waktu (kiri = lama, kanan = baru)" className="flex items-end gap-0.5 h-8 pt-1">
+                {summary.accuracyHistory.map((v, i) => <div key={i} className="flex-1 bg-emerald-500/70 rounded-sm" style={{ height: `${Math.max(6, v * 100)}%` }} />)}
+              </div>}
+            </div>}
             <Button size="sm" variant="outline" className="w-full" disabled={!!busy || !summary?.pages} onClick={train}>Latih sekarang</Button>
             <Button size="sm" variant="outline" className="w-full" disabled={!!busy} onClick={learnFolder} title="Folder berisi halaman asli + panel yang sudah kamu potong">Belajar dari folder...</Button>
           </div>

@@ -15,7 +15,7 @@ Panels\<Kategori>\<Judul>\<Chapter>\Asli\page-01.png ...       halaman asli panj
 Teks\<Kategori>\<Judul>\<Chapter>\01.txt ...            narasi per panel, nama sama dengan panelnya
 Teks\<Kategori>\<Judul>\_codex.txt                      ingatan cerita per judul (nama tokoh dll.)
 Audio\<Kategori>\<Judul>\<Chapter>\01.wav ...           suara dari VoiceStudio (dibuat skrip)
-Video\                                                  hasil video
+Video\<Kategori>\<Judul>\<Chapter>\<Judul Chapter>.mp4    hasil video (ikut pindah bila judul dipindah)
 Musik\                                                  (opsional) musik latar, file pertama dipakai
 tools\                                                  skrip + config.json (suara, resolusi, subtitle)
 _belajar-potong\                                        data belajar gaya potong (dipakai aplikasi)
@@ -52,8 +52,8 @@ Nama | jenis (tokoh/tempat/benda/kelompok/jurus) | alias, alias | ciri fisik sin
 ## "buat video ..." (jalan di laptop Dicky)
 **Suara:** satu suara saja untuk semua judul: "Narator Indonesia (DickyAsli)" (suara Dicky sendiri, dari
 `D:\Project\Claude Video\Theory of Mungkin\Suara Voice\DickyAsli\ref.wav`; bahasa Indonesia, seed tetap).
-Id-nya di `voiceStudio.voice` di config.json, dan semua judul di `tools\suara-judul.json` memakai id yang sama. Jangan tanya Dicky soal suara dan jangan memakai suara lain,
-kecuali dia sendiri meminta suara lain di chat.
+Id-nya di `voiceStudio.voice` di config.json (`"language": "id"`). Aplikasi dan panelflow.cmd tidak punya pilihan suara lagi:
+`--voice` dan `tools\suara-judul.json` diabaikan. Jangan tanya Dicky soal suara dan jangan memakai suara lain.
 **Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
 (tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran) + beep, atau
@@ -61,12 +61,11 @@ laporan gagal kalau perintahnya error.
 Jalankan dari folder ini (Remote Control):
 ```
 tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter
-tools\panelflow.cmd voices                                   daftar suara VoiceStudio
 tools\panelflow.cmd lembar "Manhwa/Judul/Chapter 1"          lembar panel bernomor untuk menulis naskah
 tools\panelflow.cmd video "Manhwa/Judul/Chapter 1"           1 chapter
 tools\panelflow.cmd video "Manhwa/Judul/Chapter 1" "Manhwa/Judul/Chapter 2"   gabung
 tools\panelflow.cmd video "Manhwa/Judul" --from 1 --to 10    gabung chapter ke-1 s/d ke-10
-   opsi: --out "nama"  --no-subs  --no-cards  --no-motion  --portrait  --voice <id>
+   opsi: --out "nama"  --no-subs  --no-cards  --no-motion  --portrait
 ```
 Skrip membuka VoiceStudio sendiri bila belum jalan, membuat audio yang belum ada (cache), lalu merender:
 latar blur dari gambar itu sendiri + warna sinematik + vignette, panel di tengah dengan bayangan dan bingkai,

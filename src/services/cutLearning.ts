@@ -117,6 +117,18 @@ function editStats(before: Box[], after: Box[]) {
   return { kept, adjusted: m.length - kept, added: after.length - m.length, removed: before.length - m.length };
 }
 
+/** Did Dicky change a Gaya Saya / AI guess before saving (moved, added or removed a box)? */
+export function suggestionWasFixed(suggested: Rect1000[], final: Rect1000[]) {
+  const st = editStats(suggested.map(toBox), final.map(toBox));
+  return st.adjusted + st.added + st.removed > 0;
+}
+
+/** Pages where a guess was corrected count double when training: they show exactly where the cutter is wrong. */
+function weightOf(rec: CutRecord) {
+  const e = rec.editStats;
+  return e && e.adjusted + e.added + e.removed > 0 ? 2 : 1;
+}
+
 // ---------------------------------------------------------------------------
 // raster helpers (browser canvas)
 // ---------------------------------------------------------------------------
@@ -383,7 +395,7 @@ function trainGroup(pages: PreparedPage[]) {
   const totals = new Float64Array(candidates.length);
   for (const pg of pages) {
     candidates.forEach((c, i) => {
-      totals[i] += pageScore(cutWithIntegral(pg.integrals.get(`${c.bgLight}:${c.darkGutters}`)!, c), pg.rec.boxes);
+      totals[i] += weightOf(pg.rec) * pageScore(cutWithIntegral(pg.integrals.get(`${c.bgLight}:${c.darkGutters}`)!, c), pg.rec.boxes);
     });
   }
   let best = 0;
@@ -485,5 +497,13 @@ export async function datasetSummary() {
     : null;
   const byCategory: Record<string, number> = {};
   for (const p of pages) byCategory[p.category || 'Unknown'] = (byCategory[p.category || 'Unknown'] || 0) + 1;
-  return { records: recs.length, pages: pages.length, panels: pages.reduce((s, p) => s + p.boxes.length, 0), byCategory, suggestionAccuracy: acceptance };
+  // Gaya Saya / AI guesses Dicky fixed, and how many of them the last training already used
+  const profile = await getStyleProfile().catch(() => null);
+  const fixes = recs.filter((r) => r.editStats && r.editStats.adjusted + r.editStats.added + r.editStats.removed > 0);
+  const learnedFixes = profile ? fixes.filter((r) => r.createdAt <= profile.trainedAt).length : 0;
+  return {
+    records: recs.length, pages: pages.length, panels: pages.reduce((s, p) => s + p.boxes.length, 0), byCategory, suggestionAccuracy: acceptance,
+    corrections: fixes.length, learnedCorrections: learnedFixes, trainedAt: profile?.trainedAt || null,
+    accuracyHistory: (profile?.history || []).map((h) => h.suggestionAccuracy).filter((v): v is number => v != null).slice(-20),
+  };
 }

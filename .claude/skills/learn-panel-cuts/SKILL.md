@@ -10,8 +10,9 @@ auto-cutter. Work in this repository.
 
 ## Where the data is
 
-- Desktop app: `Documents/PanelFlow/cut-dataset/` on Dicky's PC
-  (the "Folder Dataset" button in the **Belajar Gaya Potong** dialog opens it).
+- Desktop app: the hidden folder `<PanelFlow>\.belajar-potong\` on Dicky's PC
+  (next to `Panels\`; the "Folder Dataset" button in the **Belajar Gaya Potong**
+  dialog opens it). Never delete or move this folder.
   - `cuts.jsonl`: one JSON line per page per save. Fields: `pageFile`,
     `pageWidth`, `pageHeight`, `category` (Manga/Manhwa/Manhua), `titleName`,
     `chapterName`, `pageIndex`, `mode` (full/append/single), `boxes`
@@ -22,6 +23,31 @@ auto-cutter. Work in this repository.
   - `style-profile.json`: the trained style (see below).
 - The newest record for a page is the truth (`latestPerPage`). `single` mode
   records are not used for training.
+- The cutter shows a whole chapter as one joined strip. Boxes (final and the
+  Gaya Saya guess) are split back per page with `boxesPerPage` before they are
+  recorded, so `boxes` and `suggestion.boxes` of a record are on the same page
+  and comparable. A box that crosses a page border is kept on the page it
+  overlaps most.
+
+## Gaya Saya corrections (most valuable data)
+
+When Dicky presses **Gaya Saya** (key `G`) and then fixes the boxes before
+saving, the record holds both: `suggestion` = what Gaya Saya guessed
+(`source: local-style`, or `gemini-style` for the AI button) and `boxes` = what
+he kept. `editStats` says what he did: `adjusted` (edges moved), `added`
+(a panel Gaya Saya missed or split differently), `removed` (a box he deleted).
+
+- The app retrains right after a save in which he corrected a guess
+  (`suggestionWasFixed`), and corrected pages count double in `trainGroup`
+  (`weightOf`). Otherwise it retrains every 10 new pages.
+- `datasetSummary().suggestionAccuracy` = how close the last 30 guesses were to
+  his final cut; `style-profile.json` → `history[].suggestionAccuracy` shows it
+  over time. Report this trend: it is the clearest sign the learning works.
+- When studying, start from corrected records
+  (`suggestion != null && adjusted+added+removed > 0`): each one is a concrete
+  "here Gaya Saya was wrong" example. Group them by what changed (missed
+  splits, merged panels, padding, speech bubbles outside the frame) before
+  changing the cutter.
 - Web version: same records in IndexedDB `panelflow_cuts` (no files).
 
 If the dataset is on Dicky's computer, ask for that folder (read access) and
