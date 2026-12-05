@@ -29,6 +29,8 @@ interface ManualPanelSelectorProps {
   localOnly?: boolean;
   /** label of the button on the last page (default "Finish") */
   finishLabel?: string;
+  /** what is being cut, e.g. "Barbarian · Chapter 4" (shown in the header) */
+  title?: string;
   /** all pages as one long strip with no gap (boxes are in 0-1000 of the whole strip, returned as page 0) */
   strip?: StripLayout;
 }
@@ -54,7 +56,7 @@ export function topDownOrder(rects: { y: number; height: number }[]): number[] {
   return rows.flatMap((r) => r.sort((a, b) => a - b));
 }
 
-export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip }: ManualPanelSelectorProps) {
+export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip, title }: ManualPanelSelectorProps) {
   const pageCount = strip ? 1 : images.length;
   const [suggestions, setSuggestions] = useState<Record<number, { source: SuggestionSource; rects: Rect[] }>>({});
   const [suggesting, setSuggesting] = useState<null | 'local-style' | 'gemini-style'>(null);
@@ -546,8 +548,8 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
               <Scissors className="text-white w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-black text-white truncate tracking-tight">{strip ? `${strip.pages.length} halaman tersambung` : `Page ${currentPageIndex + 1}/${images.length}`}</h3>
-              <span className="text-[8px] font-mono font-bold text-blue-400/60 uppercase tracking-[0.2em]">Manual Snap</span>
+              <h3 className="text-sm font-black text-white truncate tracking-tight max-w-[22rem]" title={title || undefined}>{title || 'Judul / chapter belum dipilih'}</h3>
+              <span className="text-[9px] font-mono font-bold text-blue-400/70 uppercase tracking-[0.15em]">{strip ? `${strip.pages.length} halaman tersambung` : `Page ${currentPageIndex + 1}/${images.length}`} · Manual Snap</span>
             </div>
           </div>
 

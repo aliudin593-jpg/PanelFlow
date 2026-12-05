@@ -138,6 +138,12 @@ export default function CutterApp() {
     setChapterName(withNum.length ? nextChapterName(withNum[withNum.length - 1]) : 'Chapter 1');
   }, [saveTitleDir, listing, selectedChapter, pickChapters]);
   const chapterDir = selectedChapter || (saveTitleDir && chapterName.trim() ? saveTitleDir + sepOf(saveTitleDir) + chapterName.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '') : null);
+  // window title shows what is being cut
+  useEffect(() => {
+    const d = (chapterDir || '').split(/[\\/]/).filter(Boolean);
+    const name = [meta.judul || (chapterDir ? d[d.length - 2] : ''), meta.chapter || (chapterDir ? d[d.length - 1] : '')].filter(Boolean).join(' · ');
+    document.title = cutting && name ? `Memotong: ${name} — Panel Flow AI` : 'Panel Flow AI';
+  }, [cutting, meta, chapterDir]);
   // keep the save target in step
   useEffect(() => {
     if (!chapterDir) { setTarget(null); return; }
@@ -357,9 +363,14 @@ export default function CutterApp() {
   if (!desktop) return <div className="p-10 text-foreground">Aplikasi ini hanya berjalan sebagai aplikasi desktop.</div>;
 
   if (cutting) {
+    // header of the cutter: which title / chapter is being cut
+    const fromDir = (chapterDir || '').split(/[\\/]/).filter(Boolean);
+    const judul = meta.judul || (chapterDir ? fromDir[fromDir.length - 2] : '');
+    const chap = meta.chapter || (chapterDir ? fromDir[fromDir.length - 1] : '');
+    const cutTitle = [meta.kategori, judul, chap].filter(Boolean).join(' · ');
     return (
       <div className="fixed inset-0 bg-black">
-        <ManualPanelSelector images={pages} strip={strip ?? undefined} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" />
+        <ManualPanelSelector images={pages} strip={strip ?? undefined} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" title={cutTitle || undefined} />
       </div>
     );
   }
