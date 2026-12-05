@@ -33,6 +33,27 @@ interface ManualPanelSelectorProps {
   strip?: StripLayout;
 }
 
+
+/**
+ * Panel numbers always follow the position on the page, top to bottom: a box drawn between
+ * panel 1 and 2 becomes 2 and the lower one becomes 3. Boxes side by side (same row) keep the
+ * order they had, so a right-to-left manga row is not flipped. Returns the new order as old indexes.
+ */
+export function topDownOrder(rects: { y: number; height: number }[]): number[] {
+  const top = (i: number) => Math.min(rects[i].y, rects[i].y + rects[i].height);
+  const h = (i: number) => Math.abs(rects[i].height);
+  const byTop = rects.map((_, i) => i).sort((a, b) => top(a) - top(b) || a - b);
+  const rows: number[][] = [];
+  for (const i of byTop) {
+    const row = rows[rows.length - 1];
+    // same row: overlaps the row's first box by more than half of the smaller height
+    const f = row?.[0];
+    if (row && Math.min(top(f) + h(f), top(i) + h(i)) - top(i) > Math.min(h(f), h(i)) / 2) row.push(i);
+    else rows.push([i]);
+  }
+  return rows.flatMap((r) => r.sort((a, b) => a - b));
+}
+
 export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip }: ManualPanelSelectorProps) {
   const pageCount = strip ? 1 : images.length;
   const [suggestions, setSuggestions] = useState<Record<number, { source: SuggestionSource; rects: Rect[] }>>({});
@@ -61,6 +82,12 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   selectedRef.current = selectedIndex;
   const snapshot = () => { undoStack.current.push(rectsRef.current.map(r => ({ ...r }))); if (undoStack.current.length > 100) undoStack.current.shift(); redoStack.current = []; };
   const undo = () => { const prev = undoStack.current.pop(); if (!prev) return; redoStack.current.push(rectsRef.current); setCurrentPageRects(prev); setSelectedIndex(null); };
+  /** set boxes in top-to-bottom order; `follow` = old index whose new index is returned (for the selection) */
+  const setSorted = (rects: Rect[], follow: number | null = null) => {
+    const order = topDownOrder(rects);
+    setCurrentPageRects(order.map((i) => rects[i]));
+    return follow === null ? null : order.indexOf(follow);
+  };
   const redo = () => { const next = redoStack.current.pop(); if (!next) return; undoStack.current.push(rectsRef.current); setCurrentPageRects(next); setSelectedIndex(null); };
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -235,11 +262,12 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     lastClient.current = null;
     if (resizingIndex !== null) {
       // keep boxes with positive size after dragging a corner past the opposite one
-      setCurrentPageRects(prev => prev.map(r => ({
+      const fixed = rectsRef.current.map(r => ({
         x: r.width < 0 ? r.x + r.width : r.x,
         y: r.height < 0 ? r.y + r.height : r.y,
         width: Math.abs(r.width), height: Math.abs(r.height), ...(r.id ? { id: r.id } : {})
-      })));
+      }));
+      setSelectedIndex(setSorted(fixed, resizingIndex));
     }
     setResizingIndex(null);
     setResizeHandle(null);
@@ -259,8 +287,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
         height: Math.abs(currentRect.height)
       };
       snapshot();
-      setCurrentPageRects([...currentPageRects, normalized]);
-      setSelectedIndex(currentPageRects.length);
+      setSelectedIndex(setSorted([...currentPageRects, normalized], currentPageRects.length));
     }
     setCurrentRect(null);
   };
@@ -357,7 +384,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
         };
         const free = currentPageRects.filter(r => r.id);
         snapshot();
-        setCurrentPageRects(rects.map(r => {
+        setSorted(rects.map(r => {
           let best = -1, bestIou = 0.5;
           free.forEach((o, i) => { const v = iou(r, o); if (v > bestIou) { bestIou = v; best = i; } });
           if (best < 0) return { ...r };
@@ -474,7 +501,8 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
                   height: `${rect.height / 10}%`
                 }}
               >
-                <div className={`absolute -top-3 -left-3 w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold text-white shadow-lg scale-75 origin-top-left pointer-events-none ${sel ? 'bg-amber-500' : 'bg-blue-600'}`}>
+                {/* panel number: inside the box, clear of the corner handle, always on top */}
+                <div className={`absolute top-3 left-4 min-w-8 h-8 px-1.5 rounded-full flex items-center justify-center text-base font-extrabold text-white ring-2 ring-white shadow-[0_2px_10px_rgba(0,0,0,0.7)] pointer-events-none select-none z-30 ${sel ? 'bg-amber-500' : 'bg-blue-600'}`}>
                   {i + 1}
                 </div>
                 

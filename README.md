@@ -11,7 +11,7 @@ PanelFlow jalan dalam dua bentuk dari kode yang sama:
 | Jalankan | `npm run dev` | `npm run desktop:dev` / installer `.exe` |
 | Simpan project | IndexedDB di browser | Folder biasa di `Documents/PanelFlow` (lihat di bawah) |
 | Ekspor video | Rekam real-time di browser (WebM) | ffmpeg lokal, MP4 H.264, lebih cepat dari real-time |
-| Dataset potongan | IndexedDB | Folder `Documents/PanelFlow/cut-dataset` |
+| Dataset potongan | IndexedDB | Folder tersembunyi `.belajar-potong` di folder PanelFlow |
 | API key Gemini | Diketik tiap sesi | Disimpan terenkripsi (Windows) |
 | Import PDF | Ya | Ya, juga offline |
 
@@ -155,7 +155,9 @@ Dari data itu aplikasi belajar meniru caramu memotong:
      (Gemini diberi contoh halaman yang sudah kamu potong) untuk halaman yang
      sedang dibuka.
 3. **Makin pintar**: setiap koreksimu terhadap saran juga tersimpan, jadi
-   pelatihan berikutnya belajar dari kesalahannya. Angka *Saran tepat* di dialog
+   pelatihan berikutnya belajar dari kesalahannya. Begitu kamu membetulkan hasil
+   *Gaya Saya* lalu menyimpan, aplikasi langsung belajar ulang, dan halaman yang
+   kamu koreksi dihitung dua kali lebih penting. Angka *Saran tepat* di dialog
    menunjukkan seberapa mirip saran dengan hasil akhirmu.
 
 Alat tambahan:

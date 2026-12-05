@@ -9,7 +9,7 @@ import { ManualPanelSelector } from './components/ManualPanelSelector';
 import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing';
 import { stripLayout, cropStrip, boxesPerPage, type StripLayout } from './services/stitch';
 import { desktop } from './services/desktop';
-import { recordPageCuts, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
+import { recordPageCuts, suggestionWasFixed, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
 import { LibraryView } from './components/LibraryView';
 import { VoicePicker } from './components/VoicePicker';
@@ -239,7 +239,12 @@ export default function CutterApp() {
         const boxes = ordered.flatMap((pg) => pg.rects);
         for (const r of boxes) { const c = await cropStrip(strip, r); if (c) panels.push(c); }
         ordered = boxesPerPage(strip, boxes);
-        meta = { suggestions: {} };
+        // Gaya Saya on the strip: its boxes are strip boxes too; split them the same way so each
+        // page keeps "what Gaya Saya guessed" next to "what Dicky kept" (the correction to learn from)
+        const sg = Object.values(meta.suggestions).pop();
+        const perPage: Pending['suggestions'] = {};
+        if (sg) for (const pg of boxesPerPage(strip, sg.rects)) perPage[pg.pageIndex] = { source: sg.source, rects: pg.rects };
+        meta = { suggestions: perPage };
       } else for (const pg of ordered) for (const r of pg.rects) {
         const c = await cropImage(pages[pg.pageIndex], r);
         if (c) panels.push(c);
@@ -274,10 +279,17 @@ export default function CutterApp() {
         mode: 'full', category: meta.kategori, titleName: meta.judul, chapterName: meta.chapter,
       });
       const sum = await datasetSummary();
-      if (n && sum.pages >= 3 && Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10)) {
+      // a Gaya Saya guess that Dicky fixed is the best lesson: learn from it straight away
+      const corrected = pending.rects.some((r) => {
+        const sg = pending.suggestions[r.pageIndex];
+        return sg && suggestionWasFixed(sg.rects, r.rects);
+      });
+      if (n && sum.pages >= 3 && (corrected || Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10))) {
         setBusy('Belajar gaya potong...');
         const prof = await trainCutStyle();
-        toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
+        toast.success(corrected
+          ? `Koreksi Gaya Saya dicatat & dipelajari: kemiripan ${Math.round(prof.score * 100)}%`
+          : `Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
       }
       const savedTitle = saveTitleDir;
       toast.success(`${res.written} panel tersimpan`, {
