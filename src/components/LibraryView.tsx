@@ -2,7 +2,7 @@
 // folders in <PanelFlow>\Panels. Like the first PanelFlow library, but on disk.
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { ChevronLeft, Plus, Trash2, Pencil, ExternalLink, ImageIcon, Search, X, Loader2, FolderOpen, List, Grid3X3, LayoutGrid, Square, Check, Film } from 'lucide-react';
+import { ChevronLeft, Plus, Scissors, Trash2, Pencil, ExternalLink, ImageIcon, Search, X, Loader2, FolderOpen, List, Grid3X3, LayoutGrid, Square, Check, Film } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { desktop, type ExplorerFolder, type ExplorerListing } from '../services/desktop';
 
@@ -47,6 +47,8 @@ interface Props {
   /** start a new chapter in this title folder (opens it and asks for the pages) */
   onAddChapter?: (titleDir: string) => void;
   nextChapter?: string;
+  /** open a chapter's original pages straight in the cutter */
+  onCutChapter?: (chapterDir: string) => void;
 }
 
 function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }) {
@@ -69,7 +71,7 @@ function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }
   );
 }
 
-export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onSelectChapter, onListing, onMakeVideo, onAddChapter, nextChapter }: Props) {
+export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onSelectChapter, onListing, onMakeVideo, onAddChapter, nextChapter, onCutChapter }: Props) {
   const [list, setList] = useState<ExplorerListing | null>(null);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
@@ -178,6 +180,10 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
     <button onClick={(e) => { e.stopPropagation(); onAddChapter(f.path); }} title="Masuk ke judul ini dan tambah chapter baru"
       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-bold normal-case tracking-normal hover:bg-blue-700"><Plus className="w-3 h-3" />Chapter</button>
   ) : null;
+  const cutPill = (f: ExplorerFolder) => f.isChapter && onCutChapter && f.pages > 0 ? (
+    <button onClick={(e) => { e.stopPropagation(); onCutChapter(f.path); }} title={f.panels ? 'Buka halaman asli di pemotong (potong ulang / tambah)' : 'Buka halaman asli di pemotong'}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold normal-case tracking-normal ${f.panels ? 'bg-foreground/10 text-foreground/70 hover:bg-blue-600 hover:text-white' : 'bg-blue-600 text-white hover:bg-blue-700'}`}><Scissors className="w-3 h-3" />{f.panels ? 'Potong ulang' : 'Potong'}</button>
+  ) : null;
   const tools = (f: ExplorerFolder, inline = false) => (
     <div className={`${inline ? 'absolute inset-y-0 right-0 items-center' : 'absolute top-2 right-2'} z-10 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity`} onClick={(e) => e.stopPropagation()}>
       <button title="Ganti nama" className="w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-blue-600" onClick={() => { setRenaming(f.path); setName(f.name); }}><Pencil className="w-3.5 h-3.5" /></button>
@@ -247,13 +253,13 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
             const sel = selectedChapter === f.path || picked.includes(f.path);
             const asChapter = level === 'chapter' || f.isChapter;
             return (
-              <div key={f.path} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { if (level !== 'chapter' || f.rel) { setPicked([]); open(f); } }} className={`group grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
+              <div key={f.path} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
                 <div className="relative w-12 h-12 rounded-md overflow-hidden"><Thumb dir={f.path} box="w-12 h-12" />{box(f, idx, 'absolute top-0.5 left-0.5')}</div>
                 <div className="min-w-0">
                   {renaming === f.path ? nameBox(f) : <div className="text-sm font-semibold truncate">{f.name}</div>}
                   {f.rel && <div className="text-[11px] text-foreground/40 truncate">{f.rel}</div>}
                 </div>
-                <div className="text-xs text-foreground/50 space-y-1">{asChapter ? <><div>{f.panels} panel · {f.pages} asli</div><Steps f={f} /></> : <div className="flex items-center gap-2">{`${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}{addPill(f)}</div>}</div>
+                <div className="text-xs text-foreground/50 space-y-1">{asChapter ? <><div className="flex items-center gap-2">{f.panels} panel · {f.pages} asli{cutPill(f)}</div><Steps f={f} /></> : <div className="flex items-center gap-2">{`${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}{addPill(f)}</div>}</div>
                 <div className="relative h-8">{tools(f, true)}</div>
               </div>
             );
@@ -270,7 +276,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
             const sel = selectedChapter === f.path || picked.includes(f.path);
             const asChapter = level === 'chapter' || f.isChapter;
             return (
-              <div key={f.path} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { if (level !== 'chapter' || f.rel) { setPicked([]); open(f); } }} className={`group relative rounded-2xl overflow-hidden border-2 cursor-pointer select-none transition-all ${sel ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-border hover:border-blue-500/40'}`}>
+              <div key={f.path} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group relative rounded-2xl overflow-hidden border-2 cursor-pointer select-none transition-all ${sel ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-border hover:border-blue-500/40'}`}>
                 {box(f, idx, 'absolute top-2 left-2')}
                 {tools(f)}
                 <Thumb dir={f.path} tall={!asChapter} />
@@ -281,6 +287,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
                   </div>
                   {view !== 'small' && <Steps f={f} />}
                   {addPill(f) && <div className="pt-1">{addPill(f)}</div>}
+                  {cutPill(f) && <div className="pt-1">{cutPill(f)}</div>}
                 </div>
               </div>
             );

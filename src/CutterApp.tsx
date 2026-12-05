@@ -182,6 +182,25 @@ export default function CutterApp() {
     fileRef.current?.click();
     setTimeout(() => dropRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 200);
   };
+  // "Potong" on a chapter card / double-click: its original pages go straight into the cutter
+  const cutChapter = async (dir: string) => {
+    if (!desktop) return;
+    setBusy('Memuat halaman...');
+    try {
+      const t = await desktop.inspectFolder(dir);
+      const urls = await desktop.loadPages(t.pages);
+      if (!urls.length) { toast.info('Belum ada halaman asli di chapter ini.'); return; }
+      setSelectedChapter(t.chapterDir);
+      setTarget(t);
+      setMode(t.existing ? 'append' : 'replace');
+      setMeta(t.meta);
+      setPages(urls);
+      setPending(null);
+      setCutting(true);
+    } catch (e: any) {
+      toast.error('Gagal memuat: ' + (e?.message || e));
+    } finally { setBusy(null); }
+  };
   const startCutting = () => {
     if (!pages.length) { toast.error('Tambahkan halaman dulu.'); return; }
     setCutting(true);
@@ -315,7 +334,7 @@ export default function CutterApp() {
           <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
           {page === 'videos' && <VideosView />}
           <div className={page === 'videos' ? 'hidden' : 'space-y-5'}>
-          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
+          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} onCutChapter={cutChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
 
           {titleDir ? (
             <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">
