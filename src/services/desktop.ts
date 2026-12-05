@@ -62,6 +62,7 @@ export interface DesktopApi {
   videoReveal(p: string): Promise<boolean>;
   videoTrash(p: string): Promise<boolean>;
   agentStop(): Promise<boolean>;
+  beep3(): Promise<boolean>;
   onAgentEvent(cb: (ev: { id: number; type: 'start' | 'text' | 'tool' | 'result' | 'error' | 'end'; text?: string; ok?: boolean; code?: number; chapters?: string[]; logFile?: string; kind?: 'script' | 'full' | 'render' }) => void): () => void;
   inspectFolder(dir: string): Promise<{ chapterDir: string; panels: string; pages: string; existing: number; pagesExisting: number; meta: { kategori: string; judul: string; chapter: string } }>;
   loadPages(dir: string): Promise<string[]>;

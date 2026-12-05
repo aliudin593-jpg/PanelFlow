@@ -52,6 +52,7 @@ export function VideoJob({ request, onClose, videoDir }: { request: string[] | n
       setPhase('done'); setResult((r) => r || { ok: ev.code === 0, text: ev.code === 0 ? 'Selesai.' : `Berhenti (kode ${ev.code}).` });
       const [next, ...rest] = queueRef.current;
       if (next) { setQ(rest); setTimeout(() => runQueued(next), 1500); }
+      else desktop!.beep3?.(); // beep once, only when everything is finished
     }
     setEvents((cur) => [...cur.slice(-300), ev]);
   }), []);
