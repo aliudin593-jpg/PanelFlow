@@ -122,16 +122,29 @@ async function makeAudio(rel, cfg, onLog = console.log) {
   fs.mkdirSync(dir, { recursive: true });
   const cacheFile = path.join(dir, '.audio-cache.json');
   const cache = fs.existsSync(cacheFile) ? JSON.parse(fs.readFileSync(cacheFile, 'utf8')) : {};
-  let made = 0, reused = 0;
+  let made = 0, reused = 0, slow = 0;
+  // VoiceStudio leaks graphics memory over a long session and then gets ~10x slower (6 Des 2026: 3 min -> 33 min per
+  // chapter). Several slow clips in a row: restart it (memory freed) and carry on.
+  const slowSec = vs.slowClipSeconds || 8;
+  const restart = async () => {
+    if (process.platform !== 'win32' || !vs.exePath) return;
+    onLog('  VoiceStudio melambat, dimulai ulang supaya cepat lagi ...');
+    require('node:child_process').spawnSync('taskkill', ['/IM', path.basename(vs.exePath), '/F', '/T'], { windowsHide: true });
+    await new Promise((r) => setTimeout(r, 3000));
+    await voiceStudio.ensureRunning({ baseUrl: vs.baseUrl, exePath: vs.exePath });
+  };
   for (const it of items) {
     if (!it.text) continue;
     const key = crypto.createHash('sha1').update(`${vs.model}|${vs.voice}|${vs.speed}|${vs.language || ''}|${vs.seed ?? ''}|${vs.num_step ?? ''}|${vs.guidance_scale ?? ''}|${it.text}`).digest('hex');
     const wav = path.join(dir, it.name + '.wav');
     if (cache[it.name] === key && fs.existsSync(wav)) { reused++; continue; }
     onLog(`  suara ${it.name} ...`);
+    const t0 = Date.now();
     const buf = await voiceStudio.speak({ baseUrl: vs.baseUrl, exePath: vs.exePath, model: vs.model, voice: vs.voice, speed: vs.speed, text: it.text,
       language: vs.language, seed: vs.seed, num_step: vs.num_step, guidance_scale: vs.guidance_scale });
     fs.writeFileSync(wav, Buffer.from(buf));
+    slow = (Date.now() - t0) / 1000 > slowSec && it.text.length < 500 ? slow + 1 : 0;
+    if (slow >= 3) { slow = 0; await restart().catch((e) => onLog('  (gagal memulai ulang VoiceStudio: ' + e.message + ')')); }
     cache[it.name] = key;
     fs.writeFileSync(cacheFile, JSON.stringify(cache, null, 2));
     made++;
