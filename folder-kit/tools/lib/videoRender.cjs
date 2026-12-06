@@ -205,11 +205,13 @@ function buildFfmpegArgs(job) {
   }
 
   const crf = { Low: 28, Medium: 23, High: 18 }[job.quality || 'High'] ?? 20;
+  // a fast preset keeps the same picture by spending more bits (Dicky: big files are fine): 2 steps better quality
+  const crfUsed = /fast/.test(job.preset || '') ? Math.max(12, crf - 2) : crf;
   args.push(
     '-filter_complex', filters.join(';'),
     '-map', videoOut, '-map', audioOut,
     '-t', total.toFixed(3),
-    '-c:v', 'libx264', '-preset', job.preset || 'medium', '-crf', String(crf), '-pix_fmt', 'yuv420p',
+    '-c:v', 'libx264', '-preset', job.preset || 'medium', '-crf', String(crfUsed), '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '192k',
     '-movflags', '+faststart',
     job.outPath,
