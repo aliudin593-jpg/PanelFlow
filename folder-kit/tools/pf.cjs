@@ -7,6 +7,7 @@
 //   video  <Kategori/Judul/Chapter> [...]  make one MP4 (several chapters = merged)
 //   video  <Kategori/Judul> --from 1 --to 10   merge chapters by position (renders again, slow)
 //   gabung <Kategori/Judul> --from 1 --to 3    join FINISHED chapter videos, no re-render (seconds)
+//   lembar <Kategori/Judul/Chapter> [--balon]   contact sheets for the narration; --balon = only the page parts OUTSIDE his cuts (dialogue he left out)
 //   options: --out "name"  --no-subs  --no-cards  --no-motion  --portrait
 //
 // Folder layout (next to this tools folder):
@@ -121,16 +122,29 @@ async function makeAudio(rel, cfg, onLog = console.log) {
   fs.mkdirSync(dir, { recursive: true });
   const cacheFile = path.join(dir, '.audio-cache.json');
   const cache = fs.existsSync(cacheFile) ? JSON.parse(fs.readFileSync(cacheFile, 'utf8')) : {};
-  let made = 0, reused = 0;
+  let made = 0, reused = 0, slow = 0;
+  // VoiceStudio leaks graphics memory over a long session and then gets ~10x slower (6 Des 2026: 3 min -> 33 min per
+  // chapter). Several slow clips in a row: restart it (memory freed) and carry on.
+  const slowSec = vs.slowClipSeconds || 8;
+  const restart = async () => {
+    if (process.platform !== 'win32' || !vs.exePath) return;
+    onLog('  VoiceStudio melambat, dimulai ulang supaya cepat lagi ...');
+    require('node:child_process').spawnSync('taskkill', ['/IM', path.basename(vs.exePath), '/F', '/T'], { windowsHide: true });
+    await new Promise((r) => setTimeout(r, 3000));
+    await voiceStudio.ensureRunning({ baseUrl: vs.baseUrl, exePath: vs.exePath });
+  };
   for (const it of items) {
     if (!it.text) continue;
     const key = crypto.createHash('sha1').update(`${vs.model}|${vs.voice}|${vs.speed}|${vs.language || ''}|${vs.seed ?? ''}|${vs.num_step ?? ''}|${vs.guidance_scale ?? ''}|${it.text}`).digest('hex');
     const wav = path.join(dir, it.name + '.wav');
     if (cache[it.name] === key && fs.existsSync(wav)) { reused++; continue; }
     onLog(`  suara ${it.name} ...`);
+    const t0 = Date.now();
     const buf = await voiceStudio.speak({ baseUrl: vs.baseUrl, exePath: vs.exePath, model: vs.model, voice: vs.voice, speed: vs.speed, text: it.text,
       language: vs.language, seed: vs.seed, num_step: vs.num_step, guidance_scale: vs.guidance_scale });
     fs.writeFileSync(wav, Buffer.from(buf));
+    slow = (Date.now() - t0) / 1000 > slowSec && it.text.length < 500 ? slow + 1 : 0;
+    if (slow >= 3) { slow = 0; await restart().catch((e) => onLog('  (gagal memulai ulang VoiceStudio: ' + e.message + ')')); }
     cache[it.name] = key;
     fs.writeFileSync(cacheFile, JSON.stringify(cache, null, 2));
     made++;
@@ -218,23 +232,27 @@ async function makeVideo(args, cfg) {
           image = frame.replace(/\.png$/, '-putar.png');
           await new Promise((res, rej) => require('node:child_process').execFile(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', it.image, '-vf', turn === 'kiri' ? 'transpose=2' : 'transpose=1', image], (e) => (e ? rej(e) : res())));
         }
-        // long panel (much taller/wider than the screen): zoomed in (size adapts to the panel) and the camera slides along it, popping in with a jump
-        const scroll = v.longPanels !== false ? await composeScroll({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, speed: v.scrollSpeed || 150 }) : null;
+        const wav = path.join(abs('audio', rel), it.name + '.wav');
+        const hasAudio = it.text && fs.existsSync(wav);
+        const audioDuration = hasAudio ? wavDuration(wav) : null;
+        // long panel (much taller/wider than the screen): the camera slides along it, popping in with a jump.
+        // The scene lasts exactly as long as its narration (never silent stretches): when the slide would be too fast
+        // for that time, the panel is shown smaller (zoomed out) so the distance fits (Dicky, 6 Des 2026).
+        const seconds = audioDuration ? audioDuration + 0.4 : (v.minPanelSeconds || 2.5);
+        const scroll = v.longPanels !== false ? await composeScroll({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, speed: v.scrollSpeed || 150, seconds }) : null;
         if (!scroll) await composeFrame({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
         normal = scroll ? normal : normal + 1;
         const jump = !!scroll || (jumpEvery > 0 && normal % jumpEvery === 0); // every Nth normal panel also jumps in, then zooms and slides
         const sub = v.subtitles !== false && it.text
           ? await composeSubtitle({ ffmpeg, out: frame.replace(/\.png$/, '-sub.png'), workDir: work, width: W, height: H, subtitle: it.text, font: cfg.font })
           : null;
-        const wav = path.join(abs('audio', rel), it.name + '.wav');
-        const hasAudio = it.text && fs.existsSync(wav);
-        segs.push({ scroll: scroll ? scroll.kind : null, motion: turn && scroll && scroll.kind === 'wide' ? 'scrollright' : undefined, scrollSeconds: scroll ? Math.min(24, scroll.dist / (v.scrollSpeed || 150) + 1.4) : 0, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
+        segs.push({ scroll: scroll ? scroll.kind : null, motion: turn && scroll && scroll.kind === 'wide' ? 'scrollright' : undefined, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration, minDuration: v.minPanelSeconds || 2.5 });
       }
       // render in parts of up to 40 panels, one chapter never shares a part with another
       for (let i = 0; i < segs.length; i += 40) {
         const part = path.join(work, `part-${String(parts.length).padStart(4, '0')}.mp4`);
         console.log(`  render bagian ${parts.length + 1} (${Math.min(40, segs.length - i)} gambar) ...`);
-        const r = await renderVideo({ ffmpegPath: ffmpeg, outPath: part, width: W, height: H, fps: v.fps || 30, quality: v.quality, transition: Math.max(0.8, v.transition ?? 0.9), motion: v.motion !== false, motionOffset: parts.length * 3, segments: segs.slice(i, i + 40) });
+        const r = await renderVideo({ ffmpegPath: ffmpeg, outPath: part, width: W, height: H, fps: v.fps || 30, quality: v.quality, preset: v.preset || 'veryfast', transition: Math.max(0.8, v.transition ?? 0.9), motion: v.motion !== false, motionOffset: parts.length * 3, segments: segs.slice(i, i + 40) });
         parts.push(part);
         total += r.duration;
       }
@@ -327,6 +345,69 @@ async function makeSheets(rel, cfg) {
   return sheets.map((f) => path.join(out, f));
 }
 
+/**
+ * `lembar --balon <Kat/Judul/Chapter>`: Dicky's cuts leave out the speech balloons that cross the frame, so part of the
+ * dialogue never shows on the normal sheets. This reads his saved cut boxes (.belajar-potong) and crops only the parts
+ * of each original page OUTSIDE his boxes (full-width bands), skips blank bands, and tiles them into readable sheets
+ * (6 bands each, label = page-band). Cheap: only the left-out strips are read.
+ */
+async function makeBalloonSheets(rel, cfg) {
+  const { spawnSync } = require('node:child_process');
+  const ff = ffmpegPath(cfg);
+  const parts = relParts(rel), chapterName = parts[parts.length - 1], titleName = parts[parts.length - 2];
+  const pagesDir = abs('pages', rel);
+  const pages = list(pagesDir, IMG);
+  if (!pages.length) throw new Error(`Tidak ada halaman asli di ${pagesDir}`);
+  // latest saved record per page of this chapter
+  const recs = new Map();
+  const file = path.join(ROOT, '.belajar-potong', 'cuts.jsonl');
+  if (fs.existsSync(file)) for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try { const r = JSON.parse(line); if (r.chapterName === chapterName && (!titleName || r.titleName === titleName)) recs.set(r.pageIndex, r); } catch { /* skip */ }
+  }
+  if (!recs.size) throw new Error('Belum ada data potongan tersimpan untuk chapter ini (.belajar-potong).');
+  const out = path.join(os.tmpdir(), 'panelflow-lembar', 'balon ' + parts.join(' - ').replace(/[<>:"/\\|?*]+/g, '_'));
+  fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out, { recursive: true });
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-balon-'));
+  const font = findFont(cfg.font);
+  if (font) fs.copyFileSync(font, path.join(work, 'font.ttf'));
+  let n = 0;
+  try {
+    for (let pi = 0; pi < pages.length; pi++) {
+      const rec = recs.get(pi);
+      if (!rec || !rec.pageWidth || !rec.pageHeight) continue;
+      const W = rec.pageWidth, H = rec.pageHeight;
+      const taken = rec.boxes.map((b) => [Math.max(0, b.y * H), Math.min(H, (b.y + b.h) * H)]).sort((a, b) => a[0] - b[0]);
+      const gaps = []; let cur = 0;
+      for (const [a, z] of taken) { if (a - cur > 0.05 * W) gaps.push([cur, a]); cur = Math.max(cur, z); }
+      if (H - cur > 0.05 * W) gaps.push([cur, H]);
+      for (const [a, z] of gaps) for (let y = a; y < z; y += 1.2 * W) {
+        const h = Math.min(1.2 * W, z - y); if (h < 0.05 * W) continue;
+        const crop = `crop=iw:ih*${(h / H).toFixed(5)}:0:ih*${(y / H).toFixed(5)}`;
+        // blank band? (flat grey 16x16 copy: nearly no contrast)
+        const probe = spawnSync(ff, ['-v', 'error', '-i', path.join(pagesDir, pages[pi]), '-vf', `${crop},scale=16:16,format=gray`, '-f', 'rawvideo', '-frames:v', '1', '-'], { maxBuffer: 1 << 20, windowsHide: true });
+        const px = probe.stdout || Buffer.alloc(0);
+        if (px.length >= 256) { let mn = 255, mx = 0; for (const v of px) { if (v < mn) mn = v; if (v > mx) mx = v; } if (mx - mn < 40) continue; }
+        const label = font ? `,drawtext=fontfile=font.ttf:text='${pi + 1}-${n + 1}':x=6:y=6:fontsize=30:fontcolor=white:box=1:boxcolor=red@0.85:boxborderw=5` : '';
+        const r = spawnSync(ff, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.join(pagesDir, pages[pi]), '-vf',
+          `${crop},scale=640:400:force_original_aspect_ratio=decrease,pad=640:400:(ow-iw)/2:(oh-ih)/2:color=white${label}`,
+          '-frames:v', '1', path.join(work, `t${String(n).padStart(4, '0')}.png`)], { windowsHide: true });
+        if (r.status !== 0) throw new Error('Gagal memotong bagian halaman: ' + String(r.stderr).slice(0, 200));
+        n++;
+      }
+    }
+    if (!n) { console.log('Tidak ada bagian di luar kotak potongan yang berisi gambar/teks.'); return []; }
+    const r = spawnSync(ff, ['-y', '-hide_banner', '-loglevel', 'error', '-framerate', '1', '-i', path.join(work, 't%04d.png'),
+      '-vf', 'tile=2x3:padding=8:margin=8:color=0x222222', path.join(out, 'balon-%02d.png')], { windowsHide: true });
+    if (r.status !== 0) throw new Error('Gagal menggabungkan lembar balon: ' + String(r.stderr).slice(0, 300));
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+  const sheets = list(out, /\.png$/i);
+  console.log(`${n} bagian di luar kotak potonganmu -> ${sheets.length} lembar balon (label merah = halaman-urutan):`);
+  for (const f of sheets) console.log('  ' + path.join(out, f));
+  console.log('Baca ini untuk dialog yang tidak ikut terpotong; urutan dari atas ke bawah halaman, sama dengan urutan panel.');
+  return sheets.map((f) => path.join(out, f));
+}
+
 // ---------------------------------------------------------------- main
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
@@ -342,7 +423,7 @@ async function main() {
       return;
     }
     case 'audio': for (const r of args._) await makeAudio(r, cfg); return;
-    case 'lembar': for (const r of args._) await makeSheets(r, cfg); return;
+    case 'lembar': for (const r of args._) await (args.balon ? makeBalloonSheets(r, cfg) : makeSheets(r, cfg)); return;
     case 'video': await makeVideo(args, cfg); return;
     case 'gabung': joinVideos(args, cfg); return;
     default:

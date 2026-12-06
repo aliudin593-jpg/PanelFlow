@@ -180,19 +180,26 @@ async function rasterize(url: string, targetW = 300, maxH = 9000): Promise<Raste
 }
 
 /** Prefix-sum of "ink" pixels so any rectangle's ink count is O(1). */
+/** A gap whose pixels are mostly tinted light (a pale face, not paper) is not a gutter: splitting there cut
+ * Chapter 22 faces into slivers that were then dropped. Replay on 256 pages: newest100 0.8497 -> 0.8523, all 0.7898 -> 0.7941. */
+const TINT_SAT = 12, TINT_MAX = 0.5;
 function inkIntegral(r: Raster, bgLight: number, darkGutters: boolean) {
   const { W, H, lum, sat } = r;
-  const S = new Int32Array((W + 1) * (H + 1));
+  const S = new Int32Array((W + 1) * (H + 1)), T = new Int32Array((W + 1) * (H + 1));
   for (let y = 0; y < H; y++) {
-    let row = 0;
+    let row = 0, trow = 0;
     for (let x = 0; x < W; x++) {
       const p = y * W + x;
       const bg = (lum[p] >= bgLight && sat[p] < 40) || (darkGutters && lum[p] <= 35 && sat[p] < 40);
       row += bg ? 0 : 1;
+      // tinted light pixel (pale skin, sky): passes the paper test, but belongs to a picture
+      trow += lum[p] >= bgLight && sat[p] >= TINT_SAT && sat[p] < 40 ? 1 : 0;
       S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + row;
+      T[(y + 1) * (W + 1) + x + 1] = T[y * (W + 1) + x + 1] + trow;
     }
   }
-  return { W, H, sum: (x0: number, y0: number, x1: number, y1: number) => S[y1 * (W + 1) + x1] - S[y0 * (W + 1) + x1] - S[y1 * (W + 1) + x0] + S[y0 * (W + 1) + x0] };
+  const box = (A: Int32Array) => (x0: number, y0: number, x1: number, y1: number) => A[y1 * (W + 1) + x1] - A[y0 * (W + 1) + x1] - A[y1 * (W + 1) + x0] + A[y0 * (W + 1) + x0];
+  return { W, H, sum: box(S), tint: box(T) };
 }
 
 type Integral = ReturnType<typeof inkIntegral>;
@@ -210,7 +217,10 @@ function splitAxis(I: Integral, r: Region, axis: 'h' | 'v', p: CutParams): Regio
     const isGutter = ink / span <= p.inkTol;
     if (!isGutter) {
       if (start < 0) start = t;
-      else if (gapRun >= minGapPx) { segs.push([start, lastInk + 1]); start = t; }
+      else if (gapRun >= minGapPx) {
+        const tint = axis === 'h' ? I.tint(r.x0, lastInk + 1, r.x1, t) : I.tint(lastInk + 1, r.y0, t, r.y1);
+        if (tint / (span * gapRun) <= TINT_MAX) { segs.push([start, lastInk + 1]); start = t; }
+      }
       gapRun = 0; lastInk = t;
     } else if (start >= 0) gapRun++;
   }
@@ -586,6 +596,9 @@ function tuneReject(model: RejectModel) {
 // balloons at the ends, cut long plain stretches out of the middle, and split boxes that are too tall to watch.
 // All three settings are learned from his own cuts (0 = he does not do it).
 // ---------------------------------------------------------------------------
+/** how many of his newest saved pages the cutter learns from (he has saved ~280: the old cap of 120 left most unused) */
+export const TRAIN_PAGES = 180;
+
 export interface RefineParams {
   artMin: number; gapRun: number; maxAspect: number;
   /** split at a straight horizontal frame/border line that runs across at least this share of the box width (0 = off) */
@@ -594,8 +607,16 @@ export interface RefineParams {
   minFill?: number;
   /** drop a box with fewer than this many distinct tones (brightness x colour): lettering on a flat background (0 = off) */
   minTones?: number;
+  /** drop a band of speed lines (and the balloons on it) at the top/bottom of a box: streak share of the busy
+   *  pixels at least this (0 = off). Dicky: "fokus hanya pada gambar", JOLT / IT ISN'T WORKING examples */
+  endFx?: number;
+  /** start/stop at a frame line near the top/bottom (line over at least this share of the width) when the strip
+   *  beyond it holds far less artwork than the picture (0 = off) */
+  endLine?: number;
+  /** split a box taller than this many box widths at the best frame line (~3-4 normal snaps; 0 = off) */
+  tallSplit?: number;
 }
-export const NO_REFINE: RefineParams = { artMin: 0, gapRun: 0, maxAspect: 0, lineRun: 0, minFill: 0, minTones: 0 };
+export const NO_REFINE: RefineParams = { artMin: 0, gapRun: 0, maxAspect: 0, lineRun: 0, minFill: 0, minTones: 0, endFx: 0, endLine: 0, tallSplit: 0 };
 
 function shrinkRaster(r: Raster, W2: number): Raster {
   if (r.W <= W2) return r;
@@ -740,15 +761,125 @@ function refineOne(r: Raster, b: Box, rp: RefineParams, rows?: RowInfo): Box[] {
   return out.map(([a, z]) => ({ x: b.x, w: b.w, y: (y0 + a) / r.H, h: (z - a) / r.H, order: b.order }));
 }
 
+/** Longest straight-line run in each row of the box, as a share of its width (a line starting at a side counts /0.6). */
+function lineShareRows(r: Raster, b: Box, y0: number, n: number): Float32Array {
+  const out = new Float32Array(n);
+  if (!r.line) return out;
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W)), bw = Math.max(1, x1 - x0);
+  for (let j = 0; j < n; j++) {
+    const row = (y0 + j) * r.W; let best = 0, cur = 0, left = 0, right = 0;
+    for (let x = x0; x < x1; x++) { if (r.line[row + x]) { cur++; if (cur > best) best = cur; } else cur = 0; }
+    while (x0 + left < x1 && r.line[row + x0 + left]) left++;
+    while (x1 - 1 - right >= x0 && r.line[row + x1 - 1 - right]) right++;
+    out[j] = Math.max(best, Math.max(left, right) / 0.6) / bw;
+  }
+  return out;
+}
+
+/** Speed-line band at the ends: rows where most busy pixels are vertical streaks (balloons on the band ride along). */
+function trimEndFx(r: Raster, b: Box, S: number): Box {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W - 1, Math.ceil((b.x + b.w) * r.W));
+  const y0 = Math.max(0, Math.floor(b.y * r.H)), y1 = Math.min(r.H - 1, Math.ceil((b.y + b.h) * r.H));
+  const n = Math.max(0, y1 - y0), wPx = b.w * r.W;
+  if (n < 8) return b;
+  const fx = new Uint8Array(n);
+  for (let j = 0; j < n; j++) {
+    const y = y0 + j; let st = 0, bz = 0, c = 0;
+    for (let x = x0; x < x1; x++) {
+      const p = y * r.W + x, l = r.lum[p];
+      const dx = Math.abs(l - r.lum[p + 1]), dy = y + 1 < r.H ? Math.abs(l - r.lum[p + r.W]) : 0;
+      c++; if (dx > 18 && dy < 8) st++; if (dx > 18 || dy > 18) bz++;
+    }
+    fx[j] = c && bz / c > 0.15 && st / bz >= S ? 1 : 0;
+  }
+  // longest run from the end where speed-line rows make up >= 70% and the last row is one
+  const band = (from: number, step: 1 | -1) => {
+    let cnt = 0, best = -1;
+    for (let i = 0; i < n; i++) { const j = from + step * i; cnt += fx[j]; if (fx[j] && cnt / (i + 1) >= 0.7) best = i; }
+    return best;
+  };
+  let top = 0, bot = n;
+  const t = band(0, 1); if (t >= 0 && t + 1 >= 0.05 * wPx) top = t + 1;
+  const d = band(n - 1, -1); if (d >= 0 && d + 1 >= 0.05 * wPx) bot = n - d - 1;
+  if ((top === 0 && bot === n) || bot - top < 0.3 * wPx) return b;
+  return { ...b, y: (y0 + top) / r.H, h: (bot - top) / r.H };
+}
+
+let PLAIN_WHITE = 0.6, PLAIN_SHARE = 0.85;
+/** for tests only */
+export function __setPlain(white: number, share: number) { PLAIN_WHITE = white; PLAIN_SHARE = share; }
+/** Start/stop at the picture frame: a frame line near an end with far less artwork beyond it than inside. */
+function trimEndLine(r: Raster, b: Box, L: number): Box {
+  const { y0, art } = rowArt(r, b);
+  const n = art.length, wPx = b.w * r.W;
+  if (n < 10) return b;
+  const ln = lineShareRows(r, b, y0, n);
+  const pre = new Float64Array(n + 1); for (let j = 0; j < n; j++) pre[j + 1] = pre[j] + art[j];
+  const mean = (a: number, z: number) => (z > a ? (pre[z] - pre[a]) / (z - a) : 0);
+  // rows that are not picture: mostly paper-white (a balloon on the page) or mostly speed-line streaks
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W - 1, Math.ceil((b.x + b.w) * r.W));
+  const plainPre = new Float64Array(n + 1);
+  for (let j = 0; j < n; j++) {
+    const y = y0 + j; let wh = 0, st = 0, bz = 0, c = 0;
+    for (let x = x0; x < x1; x++) {
+      const p = y * r.W + x, l = r.lum[p];
+      const dx = Math.abs(l - r.lum[p + 1]), dy = y + 1 < r.H ? Math.abs(l - r.lum[p + r.W]) : 0;
+      c++; if (l > 215) wh++; if (dx > 18 && dy < 8) st++; if (dx > 18 || dy > 18) bz++;
+    }
+    plainPre[j + 1] = plainPre[j] + (c && (wh / c >= PLAIN_WHITE || (bz / c > 0.15 && st / bz >= 0.6)) ? 1 : 0);
+  }
+  const plain = (a: number, z: number) => (z > a ? (plainPre[z] - plainPre[a]) / (z - a) : 0);
+  const notPicture = (a: number, z: number, ia: number, iz: number) => mean(a, z) < 0.3 * mean(ia, iz) || (PLAIN_SHARE > 0 && plain(a, z) >= PLAIN_SHARE && plain(ia, iz) < 0.3);
+  const lim = Math.min(n - 1, Math.round(wPx)), skip = Math.round(0.04 * wPx);
+  let top = 0, bot = n, best = -1, bestV = 0;
+  for (let j = skip; j < lim; j++) if (ln[j] >= L && ln[j] > bestV && notPicture(0, j, j, n)) { bestV = ln[j]; best = j; }
+  if (best > 0) top = best + 1;
+  best = -1; bestV = 0;
+  for (let j = n - 1 - skip; j > n - 1 - lim; j--) if (ln[j] >= L && ln[j] > bestV && notPicture(j + 1, n, top, j)) { bestV = ln[j]; best = j; }
+  if (best > 0) bot = best;
+  if ((top === 0 && bot === n) || bot - top < 0.3 * wPx) return b;
+  return { ...b, y: (y0 + top) / r.H, h: (bot - top) / r.H };
+}
+
+/** Too tall to watch: split near even points, preferring a frame line, else the quietest row. */
+function splitTall(r: Raster, b: Box, maxH: number): Box[] {
+  const { y0, art } = rowArt(r, b);
+  const n = art.length, wPx = b.w * r.W;
+  if (n <= maxH * wPx) return [b];
+  const ln = lineShareRows(r, b, y0, n);
+  const parts = Math.ceil(n / (maxH * wPx)), out: Box[] = [];
+  let prev = 0;
+  for (let k = 1; k < parts; k++) {
+    const target = (n * k) / parts, win = (n / parts) * 0.45;
+    let best = Math.round(target), bestV = -Infinity;
+    for (let j = Math.max(prev + 1, Math.round(target - win)); j <= Math.min(n - 2, Math.round(target + win)); j++) {
+      const v = ln[j] * 2 - art[j];
+      if (v > bestV) { bestV = v; best = j; }
+    }
+    out.push({ ...b, y: (y0 + prev) / r.H, h: (best - prev) / r.H }); prev = best;
+  }
+  out.push({ ...b, y: (y0 + prev) / r.H, h: (n - prev) / r.H });
+  return out;
+}
+
+/** Dicky's end rules after the learned trim: speed-line bands, then frame lines, then split what is still too tall. */
+function finishBoxes(r: Raster, boxes: Box[], rp: RefineParams): Box[] {
+  let out = boxes;
+  if (rp.endFx) out = out.map((b) => trimEndFx(r, b, rp.endFx!));
+  if (rp.endLine) out = out.map((b) => trimEndLine(r, b, rp.endLine!));
+  if (rp.tallSplit) out = out.flatMap((b) => splitTall(r, b, rp.tallSplit!));
+  return out;
+}
+
 export function refineBoxes(r: Raster, boxes: Box[], rp: RefineParams | undefined): Box[] {
   if (!rp) return boxes;
-  return boxes.flatMap((b) => refineOne(r, b, rp)).map((b, i) => ({ ...b, order: i }));
+  return finishBoxes(r, boxes.flatMap((b) => refineOne(r, b, rp)), rp).map((b, i) => ({ ...b, order: i }));
 }
 
 /** Pick the refine settings that bring the guesses closest to Dicky's final cuts (0 = leave as is). */
 function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
   const pre = pages.map((pg) => ({ ...pg, rows: pg.base.map((b): RowInfo => ({ ...rowArt(pg.r, b), lines: new Map() })) }));
-  const evalP = (rp: RefineParams) => pre.reduce((s, pg) => s + pageScore(pg.base.flatMap((b, i) => refineOne(pg.r, b, rp, pg.rows[i])), pg.truth), 0) / Math.max(1, pre.length);
+  const evalP = (rp: RefineParams) => pre.reduce((s, pg) => s + pageScore(finishBoxes(pg.r, pg.base.flatMap((b, i) => refineOne(pg.r, b, rp, pg.rows[i])), rp), pg.truth), 0) / Math.max(1, pre.length);
   const before = evalP(NO_REFINE);
   let best: RefineParams = NO_REFINE, bestS = before;
   const tryP = (rp: RefineParams) => { const sc = evalP(rp); if (sc > bestS + 0.002) { bestS = sc; best = rp; } };
@@ -767,7 +898,7 @@ function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
   // Dicky's standing rules (he said so himself, repeatedly): split at border lines and split too-tall boxes.
   // Older cuts in the dataset may not show them yet, so keep each rule on unless it clearly costs fit (> 1 point).
   const forced: string[] = [];
-  const prefer = (key: 'lineRun' | 'maxAspect', values: number[]) => {
+  const prefer = (key: 'lineRun' | 'maxAspect' | 'endFx' | 'endLine' | 'tallSplit', values: number[]) => {
     if (best[key]) return;
     let pick: RefineParams | null = null, pickS = -Infinity;
     for (const v of values) { const rp = { ...best, [key]: v }; const sc = evalP(rp); if (sc > pickS) { pickS = sc; pick = rp; } }
@@ -775,7 +906,13 @@ function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
   };
   prefer('lineRun', [0.5, 0.7, 0.85]);
   prefer('maxAspect', [3, 2.2, 1.7]);
-  return { params: best, stats: { pages: pre.length, before, after: bestS, forced, rv: 3 } };
+  // his 14 before/after screenshots (6 Dec 2026): speed-line strips and balloons above/below a picture are not part
+  // of it, the box starts at the frame, and a snap as tall as 3-4 normal ones is split. Tested on his 256 saved pages:
+  // together +1.3 points on his newest 100.
+  prefer('endFx', [0.8, 0.7]);
+  prefer('endLine', [0.4, 0.55]);
+  if (!best.maxAspect) prefer('tallSplit', [4, 4.5]);
+  return { params: best, stats: { pages: pre.length, before, after: bestS, forced, rv: 5 } };
 }
 
 // ---------------------------------------------------------------------------
@@ -944,7 +1081,7 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   const records = await listCutRecords();
   const all = latestPerPage(records).filter((r) => r.mode !== 'single');
   if (!all.length) throw new Error('Belum ada data potongan. Potong beberapa halaman secara manual dulu.');
-  const sample = all.slice(-120); // newest pages reflect the current style best
+  const sample = all.slice(-TRAIN_PAGES); // newest pages reflect the current style best
   const prepared: PreparedPage[] = [];
   for (let i = 0; i < sample.length; i++) {
     onProgress?.(`Membaca halaman ${i + 1}/${sample.length}`, (i / sample.length) * 0.6);
@@ -974,7 +1111,7 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   // learn what he deletes; judge it fairly: leave each page out, learn from the others, test on that page
   // a deletion stays a lesson even when the page was cut again later (the newer record then has nothing to delete)
   const inSample = new Set(prepared.map((p) => p.rec));
-  const older = records.filter((r) => !inSample.has(r) && r.editStats && r.editStats.removed > 0 && r.suggestion?.boxes.length).slice(-150);
+  const older = records.filter((r) => !inSample.has(r) && r.editStats && r.editStats.removed > 0 && r.suggestion?.boxes.length).slice(-300);
   for (let i = 0; i < older.length; i++) {
     onProgress?.(`Membaca hapusan lama ${i + 1}/${older.length}`, 0.95);
     const url = await pageImageFor(older[i]);
@@ -988,7 +1125,7 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   if (profile.reject) profile.rejectStats = tuneReject(profile.reject);
   // how he trims and splits: start from what the cutter guessed (or the Gaya Saya guess he corrected)
   const gp = profile.params['*'];
-  const refineSet = prepared.filter((pg) => pg.small && pg.integrals.size && pg.rec.boxes.length).slice(-80).map((pg) => ({
+  const refineSet = prepared.filter((pg) => pg.small && pg.integrals.size && pg.rec.boxes.length).slice(-Math.round(TRAIN_PAGES * 0.8)).map((pg) => ({
     r: pg.small!, truth: pg.rec.boxes,
     base: pg.rec.suggestion?.boxes.length ? pg.rec.suggestion.boxes : cutWithIntegral(pg.integrals.get(`${gp.bgLight}:${gp.darkGutters}`)!, gp),
   }));

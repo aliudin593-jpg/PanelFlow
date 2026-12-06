@@ -152,12 +152,16 @@ async function composeScroll(o) {
   let bpp = 1.2;
   try { bpp = fs.statSync(o.panel).size / (w * h); } catch {}
   const detail = bpp >= 1.8 ? 0.15 : bpp >= 1.5 ? 0.1 : 0;
-  const speed = o.speed || 150, maxDist = 16.6 * speed;
+  // the slide must fit the time the scene is on screen (its narration): distance <= usable seconds x speed
+  const usable = o.seconds ? Math.max(1.5, o.seconds - 1.2) : 16.6;
+  const speed = o.speed || 150, maxDist = usable * speed;
   let f;
   if (kind === 'tall') f = (r < 2 ? 0.85 : r < 2.6 ? 0.75 : r < 3.3 ? 0.65 : 0.55) + detail;
   else f = (r < 3 ? 0.9 : 0.8) + detail;
   const side = kind === 'tall' ? W : H, across = kind === 'tall' ? H : W;
-  f = Math.max(0.45, Math.min(1, f, (across - 2 * m + maxDist) / (side * r)));
+  // zoom out as far as needed for the slide to fit the narration; at most until the whole panel fits on screen
+  const fitAll = (across - 2 * m) / (side * r);
+  f = Math.max(o.seconds ? Math.min(0.45, fitAll) : 0.45, Math.min(1, f, (across - 2 * m + maxDist) / (side * r)));
   let CW = W, CH = H, fw, fh;
   if (kind === 'tall') { fw = even(W * f); fh = even((fw * h) / w); CH = Math.max(even(H), fh + 2 * m); }
   else { fh = even(H * f); fw = even((fh * w) / h); CW = Math.max(even(W), fw + 2 * m); }
@@ -169,7 +173,7 @@ async function composeScroll(o) {
     `[bg][fg]overlay=${x - bd}:${y - bd}:format=auto,setsar=1[v]`,
   ];
   await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.panel), '-filter_complex', chain.join(';'), '-map', '[v]', '-frames:v', '1', path.resolve(o.out)], o.workDir);
-  return { out: o.out, kind, dist: kind === 'tall' ? CH - H : CW - W };
+  return { out: o.out, kind, share: f, dist: kind === 'tall' ? CH - H : CW - W };
 }
 
 /**
