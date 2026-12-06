@@ -180,19 +180,26 @@ async function rasterize(url: string, targetW = 300, maxH = 9000): Promise<Raste
 }
 
 /** Prefix-sum of "ink" pixels so any rectangle's ink count is O(1). */
+/** A gap whose pixels are mostly tinted light (a pale face, not paper) is not a gutter: splitting there cut
+ * Chapter 22 faces into slivers that were then dropped. Replay on 256 pages: newest100 0.8497 -> 0.8523, all 0.7898 -> 0.7941. */
+const TINT_SAT = 12, TINT_MAX = 0.5;
 function inkIntegral(r: Raster, bgLight: number, darkGutters: boolean) {
   const { W, H, lum, sat } = r;
-  const S = new Int32Array((W + 1) * (H + 1));
+  const S = new Int32Array((W + 1) * (H + 1)), T = new Int32Array((W + 1) * (H + 1));
   for (let y = 0; y < H; y++) {
-    let row = 0;
+    let row = 0, trow = 0;
     for (let x = 0; x < W; x++) {
       const p = y * W + x;
       const bg = (lum[p] >= bgLight && sat[p] < 40) || (darkGutters && lum[p] <= 35 && sat[p] < 40);
       row += bg ? 0 : 1;
+      // tinted light pixel (pale skin, sky): passes the paper test, but belongs to a picture
+      trow += lum[p] >= bgLight && sat[p] >= TINT_SAT && sat[p] < 40 ? 1 : 0;
       S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + row;
+      T[(y + 1) * (W + 1) + x + 1] = T[y * (W + 1) + x + 1] + trow;
     }
   }
-  return { W, H, sum: (x0: number, y0: number, x1: number, y1: number) => S[y1 * (W + 1) + x1] - S[y0 * (W + 1) + x1] - S[y1 * (W + 1) + x0] + S[y0 * (W + 1) + x0] };
+  const box = (A: Int32Array) => (x0: number, y0: number, x1: number, y1: number) => A[y1 * (W + 1) + x1] - A[y0 * (W + 1) + x1] - A[y1 * (W + 1) + x0] + A[y0 * (W + 1) + x0];
+  return { W, H, sum: box(S), tint: box(T) };
 }
 
 type Integral = ReturnType<typeof inkIntegral>;
@@ -210,7 +217,10 @@ function splitAxis(I: Integral, r: Region, axis: 'h' | 'v', p: CutParams): Regio
     const isGutter = ink / span <= p.inkTol;
     if (!isGutter) {
       if (start < 0) start = t;
-      else if (gapRun >= minGapPx) { segs.push([start, lastInk + 1]); start = t; }
+      else if (gapRun >= minGapPx) {
+        const tint = axis === 'h' ? I.tint(r.x0, lastInk + 1, r.x1, t) : I.tint(lastInk + 1, r.y0, t, r.y1);
+        if (tint / (span * gapRun) <= TINT_MAX) { segs.push([start, lastInk + 1]); start = t; }
+      }
       gapRun = 0; lastInk = t;
     } else if (start >= 0) gapRun++;
   }
@@ -902,7 +912,7 @@ function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
   prefer('endFx', [0.8, 0.7]);
   prefer('endLine', [0.4, 0.55]);
   if (!best.maxAspect) prefer('tallSplit', [4, 4.5]);
-  return { params: best, stats: { pages: pre.length, before, after: bestS, forced, rv: 4 } };
+  return { params: best, stats: { pages: pre.length, before, after: bestS, forced, rv: 5 } };
 }
 
 // ---------------------------------------------------------------------------
