@@ -64,7 +64,7 @@ export interface StyleProfile {
   reject?: RejectModel;
   /** how he trims plain background / balloons and splits long boxes (learned) */
   refine?: RefineParams;
-  refineStats?: { pages: number; before: number; after: number; forced?: string[] };
+  refineStats?: { pages: number; before: number; after: number; forced?: string[]; rv?: number };
   /** leave-one-page-out: of the boxes he deleted, how many the filter now removes by itself */
   rejectStats?: { deletions: number; learned: number; keptWronglyDropped: number; balloonRule?: boolean };
   /** one entry per training run, oldest first: shows the cutter improving over time */
@@ -624,7 +624,12 @@ function lineRows(r: Raster, b: Box, run: number, y0: number, n: number): Uint8A
   for (let j = 0; j < n; j++) {
     const row = (y0 + j) * r.W; let best = 0, cur = 0;
     for (let x = x0; x < x1; x++) { if (r.line[row + x]) { cur++; if (cur > best) best = cur; } else cur = 0; }
-    if (best / bw >= run) out[j] = 1;
+    // a frame border is often hidden in part by a balloon crossing it: a line that starts at the box's left or
+    // right side counts when it runs over 60% of the required share
+    let left = 0, right = 0;
+    while (x0 + left < x1 && r.line[row + x0 + left]) left++;
+    while (x1 - 1 - right >= x0 && r.line[row + x1 - 1 - right]) right++;
+    if (best / bw >= run || Math.max(left, right) / bw >= run * 0.6) out[j] = 1;
   }
   return out;
 }
@@ -635,13 +640,15 @@ function rowArt(r: Raster, b: Box): { y0: number; art: Float32Array } {
   const y0 = Math.max(0, Math.floor(b.y * r.H)), y1 = Math.min(r.H - 1, Math.ceil((b.y + b.h) * r.H));
   const n = Math.max(0, y1 - y0), raw = new Float32Array(n);
   for (let j = 0; j < n; j++) {
-    const y = y0 + j; let a = 0, c = 0;
+    const y = y0 + j; let a = 0, c = 0, streak = 0;
     for (let x = x0; x < x1; x++) {
       const p = y * r.W + x, l = r.lum[p];
-      const t = Math.abs(l - r.lum[p + 1]) > 18 || (y + 1 < r.H && Math.abs(l - r.lum[p + r.W]) > 18);
-      c++; if (t && l < 215) a++;
+      const dx = Math.abs(l - r.lum[p + 1]), dy = y + 1 < r.H ? Math.abs(l - r.lum[p + r.W]) : 0;
+      c++; if ((dx > 18 || dy > 18) && l < 215) a++;
+      if (dx > 18 && dy < 8) streak++;
     }
-    raw[j] = c ? a / c : 0;
+    // speed lines / vertical streak effects: lots of left-right contrast but none up-down -> an effect, not artwork
+    raw[j] = c && streak / c < 0.25 ? a / c : 0;
   }
   const art = new Float32Array(n), w = 2; // smooth over 5 rows so a line of text or one thin stroke does not decide
   for (let j = 0; j < n; j++) { let s = 0, k = 0; for (let d = -w; d <= w; d++) if (j + d >= 0 && j + d < n) { s += raw[j + d]; k++; } art[j] = s / k; }
@@ -764,7 +771,7 @@ function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
   };
   prefer('lineRun', [0.5, 0.7, 0.85]);
   prefer('maxAspect', [3, 2.2, 1.7]);
-  return { params: best, stats: { pages: pre.length, before, after: bestS, forced } };
+  return { params: best, stats: { pages: pre.length, before, after: bestS, forced, rv: 3 } };
 }
 
 function trainGroup(pages: PreparedPage[]) {
