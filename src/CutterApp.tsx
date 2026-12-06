@@ -33,6 +33,8 @@ function nextChapterName(name: string) {
 
 interface Pending { panels: string[]; rects: Rects; suggestions: Record<number, { source: SuggestionSource; rects: Rect1000[] }> }
 
+let learnQueue: Promise<void> = Promise.resolve();
+
 export default function CutterApp() {
   const [info, setInfo] = useState<Awaited<ReturnType<NonNullable<typeof desktop>['cutterInfo']>> | null>(null);
   // Kategori / Judul / Chapter now come from the folder Dicky picks (Panels\<Kategori>\<Judul>\<Chapter>)
@@ -319,8 +321,8 @@ export default function CutterApp() {
       // learning takes ~1 minute: do it in the background so saving returns at once
       const learnLater = n && sum.pages >= 3 && (corrected || Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10));
       const learnNow = async () => {
+      const tid = toast.loading('Gaya Saya belajar di latar belakang, kamu bisa lanjut memotong...');
       try {
-        const tid = toast.loading('Gaya Saya belajar di latar belakang, kamu bisa lanjut memotong...');
         const prof = await trainCutStyle();
         if (corrected) {
           // honest numbers: how much of the guess he kept, and how the new guess does on the same pages
@@ -339,7 +341,7 @@ export default function CutterApp() {
             duration: 20000,
           });
         } else { toast.dismiss(tid); toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`); }
-      } catch (e: any) { toast.error('Belajar gagal: ' + (e?.message || e)); }
+      } catch (e: any) { toast.dismiss(tid); toast.error('Belajar gagal: ' + (e?.message || e)); }
       };
       const savedTitle = saveTitleDir;
       toast.success(`${res.written} panel tersimpan`, {
@@ -355,7 +357,8 @@ export default function CutterApp() {
       setSelectedChapter(null);
       if (!titleDir && pickTitleDir) { setLibDir(pickTitleDir); setPick({ kategori: pick.kategori, judul: '' }); }
       setLibKey((k) => k + 1);
-      if (learnLater) void learnNow();
+      // one training at a time: a second save waits for the first so they never write the profile together
+      if (learnLater) learnQueue = learnQueue.then(learnNow);
       await refresh();
     } catch (e: any) {
       toast.error('Gagal menyimpan: ' + (e?.message || e));
