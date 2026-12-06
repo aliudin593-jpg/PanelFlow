@@ -311,39 +311,10 @@ export default function CutterApp() {
         mode: 'full', category: meta.kategori, titleName: meta.judul, chapterName: meta.chapter,
       });
       const sum = await datasetSummary();
-      // a Gaya Saya guess that Dicky fixed is the best lesson: learn from it straight away
-      const corrected = pending.rects.some((r) => {
-        const sg = pending.suggestions[r.pageIndex];
-        return sg && suggestionWasFixed(sg.rects, r.rects);
-      });
-      // learning takes ~1 minute: do it in the background so saving returns at once
-      const learnLater = n && sum.pages >= 3 && (corrected || Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10));
-      const learnNow = async () => {
-      try {
-        const tid = toast.loading('Gaya Saya belajar di latar belakang, kamu bisa lanjut memotong...');
-        const prof = await trainCutStyle();
-        if (corrected) {
-          // honest numbers: how much of the guess he kept, and how the new guess does on the same pages
-          const guessed = pending.rects.filter((r) => pending.suggestions[r.pageIndex]);
-          const before = correctionReport(guessed.map((r) => ({ suggestion: pending.suggestions[r.pageIndex].rects, final: r.rects })));
-            const after = correctionReport(await Promise.all(guessed.map(async (r) => ({
-            suggestion: await suggestCutsLocal(pages[r.pageIndex], meta.kategori).catch(() => []), final: r.rects,
-          }))));
-          const pct = (v: number | null) => (v == null ? '–' : `${Math.round(v * 100)}%`);
-          toast.dismiss(tid);
-          toast.success(`Koreksi Gaya Saya dicatat: tebakan tadi cocok ${pct(before.accuracy)}`, {
-            description: `Kamu menghapus ${before.removed}, menambah ${before.added}, menggeser ${before.adjusted} kotak. `
-              + `Setelah belajar, tebakan untuk halaman yang sama cocok ${pct(after.accuracy)}`
-              + (after.removed < before.removed ? ` (${before.removed - after.removed} kotak yang kamu hapus tidak ditebak lagi).` : '.')
-              + (prof.edgeStats?.test ? ` Tepi kotak (diuji di ${prof.edgeStats.test} halaman terbarumu yang tidak dipakai belajar): ${pct(prof.edgeStats.before)} → ${pct(prof.edgeStats.after)}${prof.edgeStats.on ? '' : ', belum dipakai karena belum lebih baik'}.` : ''),
-            duration: 20000,
-          });
-        } else { toast.dismiss(tid); toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`); }
-      } catch (e: any) { toast.error('Belajar gagal: ' + (e?.message || e)); }
-      };
+      // saving only saves (and records the cuts); learning is the separate "Belajar" button in the header
       const savedTitle = saveTitleDir;
       toast.success(`${res.written} panel tersimpan`, {
-        description: res.panelsDir, duration: 12000,
+        description: res.panelsDir + ' · tekan Belajar di atas kalau mau Gaya Saya mempelajari potongan ini', duration: 12000,
         action: savedTitle ? { label: '+ Chapter berikutnya', onClick: () => addChapter(savedTitle) } : undefined,
       });
       setLastSaved(res.panelsDir);
@@ -355,7 +326,6 @@ export default function CutterApp() {
       setSelectedChapter(null);
       if (!titleDir && pickTitleDir) { setLibDir(pickTitleDir); setPick({ kategori: pick.kategori, judul: '' }); }
       setLibKey((k) => k + 1);
-      if (learnLater) void learnNow();
       await refresh();
     } catch (e: any) {
       toast.error('Gagal menyimpan: ' + (e?.message || e));
@@ -417,6 +387,7 @@ export default function CutterApp() {
           <span title="Folder utama">{info?.root}</span>
           <Button size="sm" variant="ghost" onClick={async () => { if (await desktop!.chooseRoot()) refresh(); }}>Ganti</Button>
           <SuwayomiImport onImported={() => setLibKey((k) => k + 1)} />
+          <Button size="sm" variant="outline" disabled={!!busy || !summary?.pages} onClick={train} title="Gaya Saya belajar dari semua potonganmu (sekitar 1 menit). Tekan setelah selesai memotong."><Brain className="w-4 h-4 mr-1" />Belajar</Button>
           <Button size="sm" variant={showSide ? 'secondary' : 'ghost'} onClick={toggleSide} title="Pintasan, belajar gaya potong, bantuan"><Brain className="w-4 h-4 mr-1" />Bantuan</Button>
         </div>
       </header>
