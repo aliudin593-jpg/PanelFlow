@@ -201,11 +201,26 @@ async function makeVideo(args, cfg) {
       }
       let normal = 0;
       const jumpEvery = v.jumpEvery ?? 4;
+      // Panels drawn sideways (Dicky, 6 Des 2026): Potongan\_putar.txt lists them, one per line: "80" turns the
+      // panel a quarter turn clockwise, "80 kiri" counter-clockwise. The turned panel then slides left to right.
+      const putar = new Map();
+      try {
+        for (const line of fs.readFileSync(path.join(abs('panels', rel), '_putar.txt'), 'utf8').split(/\r?\n/)) {
+          const m = line.trim().match(/^(\S+)(?:\s+(kiri|kanan))?/i);
+          if (m) putar.set(m[1].replace(/\.[^.]+$/, ''), (m[2] || 'kanan').toLowerCase());
+        }
+      } catch {}
       for (const it of items) {
         const frame = path.join(work, `f-${parts.length}-${it.name}.png`.replace(/[^\w.\-]+/g, '_'));
-        // long panel (much taller/wider than the screen): zoom in to fill the screen and slide along it, popping in with a jump
-        const scroll = v.longPanels !== false ? await composeScroll({ ffmpeg, panel: it.image, out: frame, workDir: work, width: W, height: H }) : null;
-        if (!scroll) await composeFrame({ ffmpeg, panel: it.image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
+        let image = it.image;
+        const turn = putar.get(it.name) || putar.get(String(Number(it.name)));
+        if (turn) {
+          image = frame.replace(/\.png$/, '-putar.png');
+          await new Promise((res, rej) => require('node:child_process').execFile(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', it.image, '-vf', turn === 'kiri' ? 'transpose=2' : 'transpose=1', image], (e) => (e ? rej(e) : res())));
+        }
+        // long panel (much taller/wider than the screen): zoomed in (size adapts to the panel) and the camera slides along it, popping in with a jump
+        const scroll = v.longPanels !== false ? await composeScroll({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, speed: v.scrollSpeed || 150 }) : null;
+        if (!scroll) await composeFrame({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
         normal = scroll ? normal : normal + 1;
         const jump = !!scroll || (jumpEvery > 0 && normal % jumpEvery === 0); // every Nth normal panel also jumps in, then zooms and slides
         const sub = v.subtitles !== false && it.text
@@ -213,7 +228,7 @@ async function makeVideo(args, cfg) {
           : null;
         const wav = path.join(abs('audio', rel), it.name + '.wav');
         const hasAudio = it.text && fs.existsSync(wav);
-        segs.push({ scroll: scroll ? scroll.kind : null, scrollSeconds: scroll ? Math.min(18, scroll.dist / (v.scrollSpeed || 150) + 1.4) : 0, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
+        segs.push({ scroll: scroll ? scroll.kind : null, motion: turn && scroll && scroll.kind === 'wide' ? 'scrollright' : undefined, scrollSeconds: scroll ? Math.min(24, scroll.dist / (v.scrollSpeed || 150) + 1.4) : 0, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
       }
       // render in parts of up to 40 panels, one chapter never shares a part with another
       for (let i = 0; i < segs.length; i += 40) {
