@@ -73,6 +73,12 @@ he kept. `editStats` says what he did: `adjusted` (edges moved), `added`
   black strip) is dropped, so the box stops at the frame. `minFill` / `minTones` drop boxes with little
   artwork or only a few flat tones (SFX lettering like "WHUSH" on a plain background, a balloon alone).
 
+- **Edge model** (`trainEdges` / `adjustEdges`, `profile.edges`): learned directly from where Dicky puts the top
+  and bottom of each box. Rows near his edges are described (art/streak/white/brightness outside vs inside,
+  frame line) and a logistic model learns which rows he picks; a guessed box's top/bottom moves to the most
+  likely row within a window. Honest check: fit on older pages, measured on his newest 25% (`edgeStats`), only
+  switched on when it beats the plain guess there. This is the part that keeps improving with each save.
+
 ## Dicky's standing cut rules (check every Gaya Saya build against ALL of them)
 He has had to repeat these corrections; never ship a cutter change that breaks one:
 1. Keep the artwork (characters, scenery), not speech balloons: narration explains the dialogue.

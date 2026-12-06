@@ -67,7 +67,7 @@ export default function CutterApp() {
     // older style profiles do not know the boxes Dicky deletes yet: learn them once, quietly, in the background
     (async () => {
       const [prof, sum] = await Promise.all([getStyleProfile(), datasetSummary()]);
-      if (prof && prof.reject && prof.reject.v === 2 && prof.refine && prof.refineStats?.rv === 3) return;
+      if (prof && prof.reject && prof.reject.v === 2 && prof.refine && prof.refineStats?.rv === 3 && prof.edgeStats) return;
       if (!sum.corrections) return;
       await trainCutStyle();
       setSummary(await datasetSummary().catch(() => null));
@@ -312,7 +312,8 @@ export default function CutterApp() {
           toast.success(`Koreksi Gaya Saya dicatat: tebakan tadi cocok ${pct(before.accuracy)}`, {
             description: `Kamu menghapus ${before.removed}, menambah ${before.added}, menggeser ${before.adjusted} kotak. `
               + `Setelah belajar, tebakan untuk halaman yang sama cocok ${pct(after.accuracy)}`
-              + (after.removed < before.removed ? ` (${before.removed - after.removed} kotak yang kamu hapus tidak ditebak lagi).` : '.'),
+              + (after.removed < before.removed ? ` (${before.removed - after.removed} kotak yang kamu hapus tidak ditebak lagi).` : '.')
+              + (prof.edgeStats?.test ? ` Tepi kotak (diuji di ${prof.edgeStats.test} halaman terbarumu yang tidak dipakai belajar): ${pct(prof.edgeStats.before)} → ${pct(prof.edgeStats.after)}${prof.edgeStats.on ? '' : ', belum dipakai karena belum lebih baik'}.` : ''),
             duration: 20000,
           });
         } else toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
@@ -343,7 +344,8 @@ export default function CutterApp() {
     setBusy('Belajar gaya potong...');
     try {
       const prof = await trainCutStyle((m) => setBusy(m));
-      toast.success(`Kemiripan dengan potonganmu: ${Math.round(prof.score * 100)}% (sebelum belajar ${Math.round(prof.baselineScore * 100)}%)`, prof.rejectStats ? { description: `${prof.rejectStats.learned} dari ${prof.rejectStats.deletions} kotak yang pernah kamu hapus sekarang dikenali dan tidak ditebak lagi.` } : undefined);
+      toast.success(`Kemiripan dengan potonganmu: ${Math.round(prof.score * 100)}% (sebelum belajar ${Math.round(prof.baselineScore * 100)}%)`, prof.rejectStats ? { description: `${prof.rejectStats.learned} dari ${prof.rejectStats.deletions} kotak yang pernah kamu hapus sekarang dikenali dan tidak ditebak lagi.`
+        + (prof.edgeStats?.test ? ` Tepi kotak, diuji di ${prof.edgeStats.test} halaman terbarumu: ${Math.round(prof.edgeStats.before * 100)}% → ${Math.round(prof.edgeStats.after * 100)}%${prof.edgeStats.on ? '' : ' (belum dipakai)'}.` : '') } : undefined);
       await refresh();
     } catch (e: any) { toast.error(e?.message || String(e)); } finally { setBusy(null); }
   };

@@ -67,6 +67,10 @@ export interface StyleProfile {
   refineStats?: { pages: number; before: number; after: number; forced?: string[]; rv?: number };
   /** leave-one-page-out: of the boxes he deleted, how many the filter now removes by itself */
   rejectStats?: { deletions: number; learned: number; keptWronglyDropped: number; balloonRule?: boolean };
+  /** learned top/bottom edge placement (see trainEdges) */
+  edges?: EdgeModel;
+  /** honest check on his newest pages (not used to fit): match before/after the edge model */
+  edgeStats?: { pages: number; test: number; before: number; after: number; on: boolean };
   /** one entry per training run, oldest first: shows the cutter improving over time */
   history?: { trainedAt: string; pages: number; score: number; baseline: number; suggestionAccuracy: number | null }[];
 }
@@ -774,6 +778,131 @@ function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
   return { params: best, stats: { pages: pre.length, before, after: bestS, forced, rv: 3 } };
 }
 
+// ---------------------------------------------------------------------------
+// Edge model: learned straight from WHERE Dicky puts the top and bottom of his boxes.
+// For every row near a box edge we describe what lies outside and inside (artwork, frame line, speed lines,
+// white/plain background, brightness) and a small logistic model learns which rows he picks as an edge.
+// A guessed box's top/bottom then moves to the row he would most likely pick.
+// ---------------------------------------------------------------------------
+export interface EdgeModel { v: 1; w: number[]; win: number; minP: number }
+const EDGE_K = 6;
+
+interface RowFeat { art: Float32Array; line: Float32Array; streak: Float32Array; white: Float32Array; lum: Float32Array; std: Float32Array }
+function rowFeatures(r: Raster, x0f: number, x1f: number): RowFeat {
+  const H = r.H, x0 = Math.max(0, Math.floor(x0f * r.W)), x1 = Math.min(r.W - 1, Math.ceil(x1f * r.W)), bw = Math.max(1, x1 - x0);
+  const f: RowFeat = { art: new Float32Array(H), line: new Float32Array(H), streak: new Float32Array(H), white: new Float32Array(H), lum: new Float32Array(H), std: new Float32Array(H) };
+  for (let y = 0; y < H; y++) {
+    let a = 0, st = 0, wh = 0, s = 0, s2 = 0, run = 0, best = 0;
+    for (let x = x0; x < x1; x++) {
+      const p = y * r.W + x, l = r.lum[p];
+      const dx = Math.abs(l - r.lum[p + 1]), dy = y + 1 < H ? Math.abs(l - r.lum[p + r.W]) : 0;
+      if ((dx > 18 || dy > 18) && l < 215) a++;
+      if (dx > 18 && dy < 8) st++;
+      if (l > 230) wh++;
+      s += l; s2 += l * l;
+      if (r.line?.[p]) { run++; if (run > best) best = run; } else run = 0;
+    }
+    const m = s / bw;
+    f.art[y] = a / bw; f.streak[y] = st / bw; f.white[y] = wh / bw; f.lum[y] = m / 255;
+    f.std[y] = Math.sqrt(Math.max(0, s2 / bw - m * m)) / 128; f.line[y] = best / bw;
+  }
+  return f;
+}
+
+/** Features of row j as an edge; d = +1 for a top edge (inside is below), -1 for a bottom edge. */
+function edgeFeat(f: RowFeat, j: number, d: 1 | -1): number[] {
+  const H = f.art.length;
+  const avg = (a: Float32Array, from: number, step: number) => { let s = 0, k = 0; for (let i = 1; i <= EDGE_K; i++) { const y = from + step * i; if (y >= 0 && y < H) { s += a[y]; k++; } } return k ? s / k : 0; };
+  const near = (a: Float32Array) => Math.max(a[Math.max(0, j - 1)], a[j], a[Math.min(H - 1, j + 1)]);
+  const ai = avg(f.art, j, d), ao = avg(f.art, j, -d as 1 | -1);
+  const si = avg(f.streak, j, d), so = avg(f.streak, j, -d as 1 | -1);
+  const wi = avg(f.white, j, d), wo = avg(f.white, j, -d as 1 | -1);
+  const li = avg(f.lum, j, d), lo = avg(f.lum, j, -d as 1 | -1);
+  const di = avg(f.std, j, d), dO = avg(f.std, j, -d as 1 | -1);
+  return [1, ai, ao, ai - ao, near(f.line), Math.max(f.line[Math.max(0, j - d)], f.line[Math.max(0, Math.min(H - 1, j - 2 * d))]), si, so, so - si, wi, wo, wo - wi, li, lo, Math.abs(li - lo), di, dO, di - dO];
+}
+const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
+const dot = (w: number[], x: number[]) => { let s = 0; for (let i = 0; i < x.length; i++) s += w[i] * x[i]; return s; };
+
+interface EdgeSample { x: number[]; y: 0 | 1; g: number }
+/** Samples around his real edges: rows within the search window, label 1 within one row of his edge. */
+function edgeSamples(r: Raster, base: Box[], truth: Box[], win: number, g: number): EdgeSample[] {
+  const out: EdgeSample[] = [];
+  for (const m of matchBoxes(base, truth, 0.2)) {
+    const b = base[m.p], t = truth[m.t];
+    const f = rowFeatures(r, Math.min(b.x, t.x), Math.max(b.x + b.w, t.x + t.w));
+    const wRows = Math.max(4, Math.round(win * b.w * r.W));
+    for (const [edge, guess, d] of [[t.y, b.y, 1], [t.y + t.h, b.y + b.h, -1]] as [number, number, 1 | -1][]) {
+      const tj = Math.round(edge * r.H), gj = Math.round(guess * r.H);
+      const lo = Math.max(1, Math.min(tj, gj) - wRows), hi = Math.min(r.H - 2, Math.max(tj, gj) + wRows);
+      for (let j = lo; j <= hi; j++) out.push({ x: edgeFeat(f, j, d), y: Math.abs(j - tj) <= 1 ? 1 : 0, g });
+    }
+  }
+  return out;
+}
+
+function fitLogistic(samples: EdgeSample[], epochs = 60, lr = 0.15, l2 = 1e-3): number[] {
+  const n = samples[0]?.x.length || 0, w = new Array(n).fill(0);
+  const pos = samples.filter((s) => s.y).length, neg = samples.length - pos;
+  if (!pos || !neg) return w;
+  const wPos = neg / pos; // balance: one edge row vs many non-edge rows
+  for (let e = 0; e < epochs; e++) {
+    const grad = new Array(n).fill(0);
+    for (const s of samples) {
+      const err = (sigmoid(dot(w, s.x)) - s.y) * (s.y ? wPos : 1);
+      for (let i = 0; i < n; i++) grad[i] += err * s.x[i];
+    }
+    for (let i = 0; i < n; i++) w[i] -= lr * (grad[i] / samples.length + l2 * w[i]);
+  }
+  return w;
+}
+
+/** Move each box's top and bottom to the row Dicky would most likely pick (within the window). */
+function adjustEdges(r: Raster, boxes: Box[], m: EdgeModel | undefined): Box[] {
+  if (!m || m.v !== 1) return boxes;
+  return boxes.map((b) => {
+    const f = rowFeatures(r, b.x, b.x + b.w);
+    const wRows = Math.max(4, Math.round(m.win * b.w * r.W));
+    const pick = (cur: number, d: 1 | -1) => {
+      const cj = Math.round(cur * r.H);
+      let best = cj, bestP = m.minP;
+      for (let j = Math.max(1, cj - wRows); j <= Math.min(r.H - 2, cj + wRows); j++) {
+        const p = sigmoid(dot(m.w, edgeFeat(f, j, d)));
+        if (p > bestP) { bestP = p; best = j; }
+      }
+      return best / r.H;
+    };
+    let top = pick(b.y, 1), bot = pick(b.y + b.h, -1);
+    if (bot - top < 0.3 * (b.h)) { top = b.y; bot = b.y + b.h; } // never squash a box to a sliver
+    return { ...b, y: top, h: bot - top };
+  });
+}
+
+/**
+ * Train the edge model honestly: fit on the older pages, measure on the newest ones (never seen), and only
+ * switch it on when it brings the guesses closer to his cuts there. Then fit on everything.
+ */
+function trainEdges(pages: { r: Raster; base: Box[]; truth: Box[]; g: number }[]) {
+  const evalM = (set: typeof pages, m?: EdgeModel) => set.reduce((s, pg) => s + pageScore(adjustEdges(pg.r, pg.base, m), pg.truth), 0) / Math.max(1, set.length);
+  if (pages.length < 6) return { model: undefined, stats: { pages: pages.length, test: 0, before: 0, after: 0, on: false } };
+  const cut = Math.max(1, Math.floor(pages.length * 0.25));
+  const train = pages.slice(0, pages.length - cut), test = pages.slice(pages.length - cut);
+  let best: { win: number; minP: number; w: number[]; sc: number } | null = null;
+  const before = evalM(test);
+  for (const win of [0.25, 0.5]) {
+    const w = fitLogistic(train.flatMap((pg) => edgeSamples(pg.r, pg.base, pg.truth, win, pg.g)));
+    for (const minP of [0.5, 0.7, 0.85]) {
+      const sc = evalM(test, { v: 1, w, win, minP });
+      if (!best || sc > best.sc) best = { win, minP, w, sc };
+    }
+  }
+  const on = !!best && best.sc > before + 0.005;
+  const stats = { pages: pages.length, test: test.length, before, after: on ? best!.sc : before, on };
+  if (!on) return { model: undefined, stats };
+  const w = fitLogistic(pages.flatMap((pg) => edgeSamples(pg.r, pg.base, pg.truth, best!.win, pg.g)));
+  return { model: { v: 1, w, win: best!.win, minP: best!.minP } as EdgeModel, stats };
+}
+
 function trainGroup(pages: PreparedPage[]) {
   const dir = readingDirectionOf(pages.map((p) => p.rec));
   const candidates = [...gridParams(dir)];
@@ -865,6 +994,12 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   }));
   const tuned = tuneRefine(refineSet);
   profile.refine = tuned.params; profile.refineStats = tuned.stats;
+  // edges: start from the refined guess, learn where he really puts top and bottom (oldest -> newest)
+  const edgeSet = refineSet.map((pg, i) => ({ r: pg.r, truth: pg.truth, base: refineBoxes(pg.r, pg.base, profile.refine), g: i }));
+  onProgress?.('Belajar tepi kotak dari potonganmu...', 0.97);
+  await new Promise((r) => setTimeout(r, 0));
+  const edges = trainEdges(edgeSet);
+  profile.edges = edges.model; profile.edgeStats = edges.stats;
   for (const pg of prepared) delete pg.small;
   const previous = await getStyleProfile();
   const summary = await datasetSummary();
@@ -882,7 +1017,8 @@ export async function suggestCutsLocal(pageUrl: string, category?: string): Prom
   const params = (category && profile?.params[category]) || profile?.params['*'] || DEFAULT_PARAMS;
   const r = await rasterize(pageUrl);
   const cut = cutWithIntegral(inkIntegral(r, params.bgLight, params.darkGutters), params);
-  const boxes = refineBoxes(shrinkRaster(r, 120), cut, profile?.refine);
+  const small = shrinkRaster(r, 120);
+  const boxes = adjustEdges(small, refineBoxes(small, cut, profile?.refine), profile?.edges);
   return filterRejected(profile?.reject, r, boxes).map(toRect1000);
 }
 
@@ -943,4 +1079,4 @@ export async function datasetSummary() {
 }
 
 /** for tests only */
-export const __refineTest = { shrinkRaster, refineOne, tuneRefine, rowArt, tonesOf };
+export const __refineTest = { shrinkRaster, refineOne, tuneRefine, rowArt, tonesOf, trainEdges, adjustEdges, refineBoxes };
