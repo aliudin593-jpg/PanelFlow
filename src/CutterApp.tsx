@@ -9,7 +9,7 @@ import { ManualPanelSelector } from './components/ManualPanelSelector';
 import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing';
 import { stripLayout, cropStrip, boxesPerPage, type StripLayout } from './services/stitch';
 import { desktop } from './services/desktop';
-import { recordPageCuts, suggestionWasFixed, correctionReport, getStyleProfile, suggestCutsLocal, trainCutStyle, datasetSummary, type SuggestionSource, type Rect1000 } from './services/cutLearning';
+import { recordPageCuts, suggestionWasFixed, correctionReport, getStyleProfile, suggestCutsLocal, trainCutStyle, datasetSummary, TRAIN_PAGES, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
 import { LibraryView } from './components/LibraryView';
 import { VideoJob } from './components/VideoJob';
@@ -74,7 +74,7 @@ export default function CutterApp() {
     // older style profiles do not know the boxes Dicky deletes yet: learn them once, quietly, in the background
     (async () => {
       const [prof, sum] = await Promise.all([getStyleProfile(), datasetSummary()]);
-      if (prof && prof.reject && prof.reject.v === 2 && prof.refine && prof.refineStats?.rv === 3 && prof.edgeStats) return;
+      if (prof && prof.reject && prof.reject.v === 2 && prof.refine && prof.refineStats?.rv === 3 && prof.edgeStats && !(prof.pagesUsed < TRAIN_PAGES && sum.pages > prof.pagesUsed * 1.15)) return;
       if (!sum.corrections) return;
       await trainCutStyle();
       setSummary(await datasetSummary().catch(() => null));

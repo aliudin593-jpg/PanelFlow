@@ -586,6 +586,9 @@ function tuneReject(model: RejectModel) {
 // balloons at the ends, cut long plain stretches out of the middle, and split boxes that are too tall to watch.
 // All three settings are learned from his own cuts (0 = he does not do it).
 // ---------------------------------------------------------------------------
+/** how many of his newest saved pages the cutter learns from (he has saved ~280: the old cap of 120 left most unused) */
+export const TRAIN_PAGES = 180;
+
 export interface RefineParams {
   artMin: number; gapRun: number; maxAspect: number;
   /** split at a straight horizontal frame/border line that runs across at least this share of the box width (0 = off) */
@@ -944,7 +947,7 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   const records = await listCutRecords();
   const all = latestPerPage(records).filter((r) => r.mode !== 'single');
   if (!all.length) throw new Error('Belum ada data potongan. Potong beberapa halaman secara manual dulu.');
-  const sample = all.slice(-120); // newest pages reflect the current style best
+  const sample = all.slice(-TRAIN_PAGES); // newest pages reflect the current style best
   const prepared: PreparedPage[] = [];
   for (let i = 0; i < sample.length; i++) {
     onProgress?.(`Membaca halaman ${i + 1}/${sample.length}`, (i / sample.length) * 0.6);
@@ -974,7 +977,7 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   // learn what he deletes; judge it fairly: leave each page out, learn from the others, test on that page
   // a deletion stays a lesson even when the page was cut again later (the newer record then has nothing to delete)
   const inSample = new Set(prepared.map((p) => p.rec));
-  const older = records.filter((r) => !inSample.has(r) && r.editStats && r.editStats.removed > 0 && r.suggestion?.boxes.length).slice(-150);
+  const older = records.filter((r) => !inSample.has(r) && r.editStats && r.editStats.removed > 0 && r.suggestion?.boxes.length).slice(-300);
   for (let i = 0; i < older.length; i++) {
     onProgress?.(`Membaca hapusan lama ${i + 1}/${older.length}`, 0.95);
     const url = await pageImageFor(older[i]);
@@ -988,7 +991,7 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   if (profile.reject) profile.rejectStats = tuneReject(profile.reject);
   // how he trims and splits: start from what the cutter guessed (or the Gaya Saya guess he corrected)
   const gp = profile.params['*'];
-  const refineSet = prepared.filter((pg) => pg.small && pg.integrals.size && pg.rec.boxes.length).slice(-80).map((pg) => ({
+  const refineSet = prepared.filter((pg) => pg.small && pg.integrals.size && pg.rec.boxes.length).slice(-Math.round(TRAIN_PAGES * 0.8)).map((pg) => ({
     r: pg.small!, truth: pg.rec.boxes,
     base: pg.rec.suggestion?.boxes.length ? pg.rec.suggestion.boxes : cutWithIntegral(pg.integrals.get(`${gp.bgLight}:${gp.darkGutters}`)!, gp),
   }));
