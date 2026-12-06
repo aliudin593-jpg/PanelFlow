@@ -316,18 +316,21 @@ export default function CutterApp() {
         const sg = pending.suggestions[r.pageIndex];
         return sg && suggestionWasFixed(sg.rects, r.rects);
       });
-      if (n && sum.pages >= 3 && (corrected || Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10))) {
-        setBusy('Belajar gaya potong...');
+      // learning takes ~1 minute: do it in the background so saving returns at once
+      const learnLater = n && sum.pages >= 3 && (corrected || Math.floor(sum.pages / 10) > Math.floor((sum.pages - n) / 10));
+      const learnNow = async () => {
+      try {
+        const tid = toast.loading('Gaya Saya belajar di latar belakang, kamu bisa lanjut memotong...');
         const prof = await trainCutStyle();
         if (corrected) {
           // honest numbers: how much of the guess he kept, and how the new guess does on the same pages
           const guessed = pending.rects.filter((r) => pending.suggestions[r.pageIndex]);
           const before = correctionReport(guessed.map((r) => ({ suggestion: pending.suggestions[r.pageIndex].rects, final: r.rects })));
-          setBusy('Menguji tebakan baru...');
-          const after = correctionReport(await Promise.all(guessed.map(async (r) => ({
+            const after = correctionReport(await Promise.all(guessed.map(async (r) => ({
             suggestion: await suggestCutsLocal(pages[r.pageIndex], meta.kategori).catch(() => []), final: r.rects,
           }))));
           const pct = (v: number | null) => (v == null ? '–' : `${Math.round(v * 100)}%`);
+          toast.dismiss(tid);
           toast.success(`Koreksi Gaya Saya dicatat: tebakan tadi cocok ${pct(before.accuracy)}`, {
             description: `Kamu menghapus ${before.removed}, menambah ${before.added}, menggeser ${before.adjusted} kotak. `
               + `Setelah belajar, tebakan untuk halaman yang sama cocok ${pct(after.accuracy)}`
@@ -335,8 +338,9 @@ export default function CutterApp() {
               + (prof.edgeStats?.test ? ` Tepi kotak (diuji di ${prof.edgeStats.test} halaman terbarumu yang tidak dipakai belajar): ${pct(prof.edgeStats.before)} → ${pct(prof.edgeStats.after)}${prof.edgeStats.on ? '' : ', belum dipakai karena belum lebih baik'}.` : ''),
             duration: 20000,
           });
-        } else toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
-      }
+        } else { toast.dismiss(tid); toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`); }
+      } catch (e: any) { toast.error('Belajar gagal: ' + (e?.message || e)); }
+      };
       const savedTitle = saveTitleDir;
       toast.success(`${res.written} panel tersimpan`, {
         description: res.panelsDir, duration: 12000,
@@ -351,6 +355,7 @@ export default function CutterApp() {
       setSelectedChapter(null);
       if (!titleDir && pickTitleDir) { setLibDir(pickTitleDir); setPick({ kategori: pick.kategori, judul: '' }); }
       setLibKey((k) => k + 1);
+      if (learnLater) void learnNow();
       await refresh();
     } catch (e: any) {
       toast.error('Gagal menyimpan: ' + (e?.message || e));
