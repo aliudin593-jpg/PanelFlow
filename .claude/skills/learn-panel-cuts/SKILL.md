@@ -66,6 +66,25 @@ he kept. `editStats` says what he did: `adjusted` (edges moved), `added`
   box-widths is split at the quietest rows (too-long crops look bad in the video). `artMin`, `gapRun` and
   `maxAspect` are chosen on his own pages (guess vs final cut); 0 means he does not do it. `refineStats` shows
   the match before/after on his pages.
+- **Frame borders and empty boxes** (also in `refineOne`, tuned by `tuneRefine`): `lineRun` splits a box at a
+  straight horizontal border/black line running across that share of its width (found on the full-size page,
+  kept in `Raster.line`), because a border line means a new scene, even when both sides are colourful. A piece
+  cut off by a border that holds under half the artwork of the main piece (a balloon poking over the frame, a
+  black strip) is dropped, so the box stops at the frame. `minFill` / `minTones` drop boxes with little
+  artwork or only a few flat tones (SFX lettering like "WHUSH" on a plain background, a balloon alone).
+
+## Dicky's standing cut rules (check every Gaya Saya build against ALL of them)
+He has had to repeat these corrections; never ship a cutter change that breaks one:
+1. Keep the artwork (characters, scenery), not speech balloons: narration explains the dialogue.
+2. Never keep a lone speech balloon.
+3. Stop the box at the picture's frame border on every side; a balloon crossing the border stays outside.
+4. Skip blank space and long plain/gradient background.
+5. Split too-tall boxes the way he does (too-long crops look bad in the video).
+6. A horizontal black/border line inside a long snap is a scene break: split there.
+7. Drop boxes that are only SFX lettering on a plain background.
+8. (App) the cutter shows Kategori · Judul · Chapter being cut.
+Verify with a synthetic page that has each case (see `__refineTest` in cutLearning.ts) and, after install,
+report `refine`, `refineStats` and `rejectStats` from his real profile honestly.
 - Patterns Dicky always deletes (Dec 2026, Barbarian Chapter 4): the title logo on the first page,
   a box around only a speech balloon (he never keeps a balloon alone), narrow side strips on a mostly
   blank page, scanlator credit banners at the end. Never "fix" these by hand-coded rules; make sure

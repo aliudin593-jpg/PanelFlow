@@ -67,7 +67,7 @@ export default function CutterApp() {
     // older style profiles do not know the boxes Dicky deletes yet: learn them once, quietly, in the background
     (async () => {
       const [prof, sum] = await Promise.all([getStyleProfile(), datasetSummary()]);
-      if (prof && prof.reject && prof.reject.v === 2 && prof.refine) return;
+      if (prof && prof.reject && prof.reject.v === 2 && prof.refine && prof.refine.lineRun !== undefined) return;
       if (!sum.corrections) return;
       await trainCutStyle();
       setSummary(await datasetSummary().catch(() => null));

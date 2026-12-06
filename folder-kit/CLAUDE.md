@@ -20,6 +20,8 @@ tools\                                                  skrip + config.json (sua
 _belajar-potong\                                        data belajar gaya potong (dipakai aplikasi)
 ```
 
+Aturan potong Dicky (Gaya Saya harus mengikuti semuanya, jangan sampai dia mengulang revisi): ambil gambarnya saja, bukan balon chat; balon chat sendirian tidak diambil; kotak berhenti di garis bingkai di semua sisi (balon yang tembus bingkai tidak ikut); lewati ruang kosong dan latar polos; panel terlalu panjang dibagi; garis hitam/garis bingkai melintang di tengah potongan panjang = ganti adegan, dipisah; teks efek suara saja (mis. "WHUSH") tidak diambil. Detailnya di skill learn-panel-cuts.
+
 ## "buat naskah <Kategori>/<Judul>/<Chapter>"
 **Bahasa:** semua naskah dan suara HANYA Bahasa Indonesia, apa pun bahasa komiknya.
 **Hemat token** (token hanya terpakai di tahap ini; suara dan render video sepenuhnya skrip, 0 token):

@@ -153,7 +153,7 @@ export async function imageSize(url: string) {
   return { width: img.naturalWidth, height: img.naturalHeight };
 }
 
-interface Raster { W: number; H: number; lum: Uint8Array; sat: Uint8Array }
+interface Raster { W: number; H: number; lum: Uint8Array; sat: Uint8Array; /** pooled straight-line pixels (frame borders), see shrinkRaster */ line?: Uint8Array }
 
 async function rasterize(url: string, targetW = 300, maxH = 9000): Promise<Raster> {
   const img = await loadImage(url);
@@ -567,18 +567,51 @@ function tuneReject(model: RejectModel) {
 // balloons at the ends, cut long plain stretches out of the middle, and split boxes that are too tall to watch.
 // All three settings are learned from his own cuts (0 = he does not do it).
 // ---------------------------------------------------------------------------
-export interface RefineParams { artMin: number; gapRun: number; maxAspect: number }
-export const NO_REFINE: RefineParams = { artMin: 0, gapRun: 0, maxAspect: 0 };
+export interface RefineParams {
+  artMin: number; gapRun: number; maxAspect: number;
+  /** split at a straight horizontal frame/border line that runs across at least this share of the box width (0 = off) */
+  lineRun?: number;
+  /** drop a box whose average artwork share is below this: lone SFX lettering, balloons on plain background (0 = off) */
+  minFill?: number;
+  /** drop a box with fewer than this many distinct tones (brightness x colour): lettering on a flat background (0 = off) */
+  minTones?: number;
+}
+export const NO_REFINE: RefineParams = { artMin: 0, gapRun: 0, maxAspect: 0, lineRun: 0, minFill: 0, minTones: 0 };
 
 function shrinkRaster(r: Raster, W2: number): Raster {
   if (r.W <= W2) return r;
   const f = r.W / W2, H2 = Math.max(1, Math.round(r.H / f));
-  const lum = new Uint8Array(W2 * H2), sat = new Uint8Array(W2 * H2);
+  const lum = new Uint8Array(W2 * H2), sat = new Uint8Array(W2 * H2), line = new Uint8Array(W2 * H2);
   for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) {
     const p = Math.min(r.H - 1, Math.floor(y * f)) * r.W + Math.min(r.W - 1, Math.floor(x * f));
     lum[y * W2 + x] = r.lum[p]; sat[y * W2 + x] = r.sat[p];
   }
-  return { W: W2, H: H2, lum, sat };
+  // frame borders: a thin dark line or a sharp horizontal step, found at full size and kept (OR) in the small cell,
+  // so a 1-pixel border is not lost when the picture is shrunk
+  const L = r.lum, W = r.W;
+  for (let y = 2; y < r.H - 2; y++) {
+    const y2 = Math.min(H2 - 1, Math.floor(y / f));
+    for (let x = 0; x < W; x++) {
+      const p = y * W + x, l = L[p];
+      const step = Math.abs(L[p - W] - L[p + W]) > 45;
+      const thin = l + 40 < L[p - 2 * W] && l + 40 < L[p + 2 * W];
+      if (step || thin) line[y2 * W2 + Math.min(W2 - 1, Math.floor(x / f))] = 1;
+    }
+  }
+  return { W: W2, H: H2, lum, sat, line };
+}
+
+/** Rows of the box crossed by a straight horizontal line over at least `run` of its width (frame border / scene break). */
+function lineRows(r: Raster, b: Box, run: number, y0: number, n: number): Uint8Array {
+  const out = new Uint8Array(n);
+  if (!r.line || !run) return out;
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W)), bw = Math.max(1, x1 - x0);
+  for (let j = 0; j < n; j++) {
+    const row = (y0 + j) * r.W; let best = 0, cur = 0;
+    for (let x = x0; x < x1; x++) { if (r.line[row + x]) { cur++; if (cur > best) best = cur; } else cur = 0; }
+    if (best / bw >= run) out[j] = 1;
+  }
+  return out;
 }
 
 /** Per row of the box: share of "artwork" pixels (textured and not paper-white). Plain colour, gradients = 0. */
@@ -600,29 +633,70 @@ function rowArt(r: Raster, b: Box): { y0: number; art: Float32Array } {
   return { y0, art };
 }
 
-function refineOne(r: Raster, b: Box, rp: RefineParams, rows?: { y0: number; art: Float32Array }): Box[] {
-  if (!rp.artMin && !rp.maxAspect) return [b];
-  const { y0, art } = rows || rowArt(r, b);
+interface RowInfo { y0: number; art: Float32Array; lines?: Map<number, Uint8Array> }
+
+/** How many distinct tones (8 brightness x 4 colour steps) cover at least 1.5% of the rows a..z of the box each. */
+function tonesOf(r: Raster, b: Box, y0: number, a: number, z: number): number {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
+  const hist = new Uint32Array(32); let n = 0;
+  for (let y = y0 + a; y < Math.min(r.H, y0 + z); y++) for (let x = x0; x < x1; x++) { const p = y * r.W + x; hist[(r.lum[p] >> 5) * 4 + (r.sat[p] >> 6)]++; n++; }
+  let k = 0; for (const h of hist) if (h >= 0.015 * n) k++;
+  return k;
+}
+
+function refineOne(r: Raster, b: Box, rp: RefineParams, rows?: RowInfo): Box[] {
+  const lineRun = rp.lineRun || 0, minFill = rp.minFill || 0, minTones = rp.minTones || 0;
+  if (!rp.artMin && !rp.maxAspect && !lineRun && !minFill && !minTones) return [b];
+  const info: RowInfo = rows || rowArt(r, b);
+  const { y0, art } = info;
   const n = art.length, wPx = b.w * r.W;
   if (!n) return [b];
-  // segments of artwork rows; a run of non-art rows shorter than gapRun (in box widths) stays inside
-  let segs: [number, number][] = [[0, n]];
-  if (rp.artMin) {
-    segs = [];
-    const minGap = rp.gapRun ? rp.gapRun * wPx : Infinity;
-    let start = -1, lastArt = -1;
+  const mean = (a: number, z: number) => { let s = 0; for (let j = a; j < z; j++) s += art[j]; return z > a ? s / (z - a) : 0; };
+  // 1) frame borders: a straight line across the box is the edge of a picture / a scene break -> separate pieces.
+  //    A piece cut off by a border that holds much less artwork than the main piece (a balloon poking over the
+  //    frame, a strip of black) is dropped.
+  let pieces: [number, number][] = [[0, n]];
+  if (lineRun) {
+    let ln = info.lines?.get(lineRun);
+    if (!ln) { ln = lineRows(r, b, lineRun, y0, n); info.lines?.set(lineRun, ln); }
+    pieces = [];
+    let start = 0;
     for (let j = 0; j < n; j++) {
+      if (!ln[j]) continue;
+      let k = j; while (k + 1 < n && ln[k + 1]) k++;
+      if (j - start > 0) pieces.push([start, j]);
+      start = k + 1; j = k;
+    }
+    if (n - start > 0) pieces.push([start, n]);
+    pieces = pieces.filter(([a, z]) => z - a >= 0.12 * wPx);
+    if (pieces.length > 1) {
+      const top = Math.max(...pieces.map(([a, z]) => mean(a, z)));
+      pieces = pieces.filter(([a, z]) => mean(a, z) >= 0.5 * top);
+    }
+    if (!pieces.length) pieces = [[0, n]];
+  }
+  // 2) artwork segments inside each piece; a run of non-art rows shorter than gapRun (in box widths) stays inside
+  let segs: [number, number][] = [];
+  for (const [pa, pz] of pieces) {
+    if (!rp.artMin) { segs.push([pa, pz]); continue; }
+    const minGap = rp.gapRun ? rp.gapRun * wPx : Infinity;
+    const local: [number, number][] = [];
+    let start = -1, lastArt = -1;
+    for (let j = pa; j < pz; j++) {
       if (art[j] >= rp.artMin) {
         if (start < 0) start = j;
-        else if (j - lastArt - 1 >= minGap) { segs.push([start, lastArt + 1]); start = j; }
+        else if (j - lastArt - 1 >= minGap) { local.push([start, lastArt + 1]); start = j; }
         lastArt = j;
       }
     }
-    if (start >= 0) segs.push([start, lastArt + 1]);
-    segs = segs.filter(([a, z]) => z - a >= 0.12 * wPx);
-    if (!segs.length) return [b]; // nothing clearly art: leave it to the delete filter
+    if (start >= 0) local.push([start, lastArt + 1]);
+    const kept = local.filter(([a, z]) => z - a >= 0.12 * wPx);
+    segs.push(...(kept.length ? kept : [[pa, pz] as [number, number]])); // nothing clearly art: leave it to the delete filter
   }
-  // too tall to watch: split at the quietest rows near even split points
+  // 3) mostly empty boxes (SFX lettering on plain background, a balloon on its own): not artwork
+  if (minFill) segs = segs.filter(([a, z]) => mean(a, z) >= minFill);
+  if (minTones) segs = segs.filter(([a, z]) => tonesOf(r, b, y0, a, z) >= minTones);
+  // 4) too tall to watch: split at the quietest rows near even split points
   const out: [number, number][] = [];
   for (const [a, z] of segs) {
     const h = z - a;
@@ -647,15 +721,23 @@ export function refineBoxes(r: Raster, boxes: Box[], rp: RefineParams | undefine
 
 /** Pick the refine settings that bring the guesses closest to Dicky's final cuts (0 = leave as is). */
 function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
-  const pre = pages.map((pg) => ({ ...pg, rows: pg.base.map((b) => rowArt(pg.r, b)) }));
+  const pre = pages.map((pg) => ({ ...pg, rows: pg.base.map((b): RowInfo => ({ ...rowArt(pg.r, b), lines: new Map() })) }));
   const evalP = (rp: RefineParams) => pre.reduce((s, pg) => s + pageScore(pg.base.flatMap((b, i) => refineOne(pg.r, b, rp, pg.rows[i])), pg.truth), 0) / Math.max(1, pre.length);
   const before = evalP(NO_REFINE);
-  let best = NO_REFINE, bestS = before;
-  for (const artMin of [0, 0.04, 0.07, 0.1, 0.14, 0.2]) for (const gapRun of [0, 0.15, 0.3, 0.5]) for (const maxAspect of [0, 1, 1.3, 1.7, 2.2, 3]) {
-    if (!artMin && gapRun) continue;
-    const rp = { artMin, gapRun, maxAspect }, sc = evalP(rp);
-    if (sc > bestS + 0.002) { bestS = sc; best = rp; }
-  }
+  let best: RefineParams = NO_REFINE, bestS = before;
+  const tryP = (rp: RefineParams) => { const sc = evalP(rp); if (sc > bestS + 0.002) { bestS = sc; best = rp; } };
+  const trimGrid = () => {
+    const keep = best;
+    for (const artMin of [0, 0.04, 0.07, 0.1, 0.14, 0.2]) for (const gapRun of [0, 0.15, 0.3, 0.5]) for (const maxAspect of [0, 1, 1.3, 1.7, 2.2, 3]) {
+      if (!artMin && gapRun) continue;
+      tryP({ ...keep, artMin, gapRun, maxAspect });
+    }
+  };
+  trimGrid();
+  // frame borders and empty boxes, on top of the best trim; then the trim once more with them on
+  const keep = best;
+  for (const lineRun of [0, 0.35, 0.5, 0.7, 0.85]) for (const minFill of [0, 0.03, 0.05, 0.08, 0.12, 0.16]) for (const minTones of [0, 4, 6, 8]) tryP({ ...keep, lineRun, minFill, minTones });
+  if (best !== keep) trimGrid();
   return { params: best, stats: { pages: pre.length, before, after: bestS } };
 }
 
@@ -826,3 +908,6 @@ export async function datasetSummary() {
     accuracyHistory: (profile?.history || []).map((h) => h.suggestionAccuracy).filter((v): v is number => v != null).slice(-20),
   };
 }
+
+/** for tests only */
+export const __refineTest = { shrinkRaster, refineOne, tuneRefine, rowArt, tonesOf };
