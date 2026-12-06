@@ -70,7 +70,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   const [resizeHandle, setResizeHandle] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   // a chapter opens at 30% (Dicky's preference): the whole long strip is in view
-  const START_ZOOM = 0.3;
+  const START_ZOOM = 0.2;
   const [zoom, setZoom] = useState(START_ZOOM);
   const [fitMode, setFitMode] = useState<'screen' | 'width' | 'height'>('width');
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(strip ? { w: strip.width, h: strip.height } : null);
