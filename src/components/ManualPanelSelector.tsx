@@ -548,7 +548,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
               <Scissors className="text-white w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-black text-white truncate tracking-tight max-w-[22rem]" title={title || undefined}>{title || 'Judul / chapter belum dipilih'}</h3>
+              <h3 className="text-sm font-black text-white truncate tracking-tight max-w-[30rem]" title={title || undefined}>{title || 'Judul / chapter belum dipilih'}</h3>
               <span className="text-[9px] font-mono font-bold text-blue-400/70 uppercase tracking-[0.15em]">{strip ? `${strip.pages.length} halaman tersambung` : `Page ${currentPageIndex + 1}/${images.length}`} · Manual Snap</span>
             </div>
           </div>

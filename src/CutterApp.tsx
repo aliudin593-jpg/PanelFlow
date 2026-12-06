@@ -141,7 +141,7 @@ export default function CutterApp() {
   // window title shows what is being cut
   useEffect(() => {
     const d = (chapterDir || '').split(/[\\/]/).filter(Boolean);
-    const name = [meta.judul || (chapterDir ? d[d.length - 2] : ''), meta.chapter || (chapterDir ? d[d.length - 1] : '')].filter(Boolean).join(' · ');
+    const name = [meta.chapter || (chapterDir ? d[d.length - 1] : ''), meta.judul || (chapterDir ? d[d.length - 2] : '')].filter(Boolean).join(' · ');
     document.title = cutting && name ? `Memotong: ${name} — Panel Flow AI` : 'Panel Flow AI';
   }, [cutting, meta, chapterDir]);
   // keep the save target in step
@@ -369,7 +369,7 @@ export default function CutterApp() {
     const fromDir = (chapterDir || '').split(/[\\/]/).filter(Boolean);
     const judul = meta.judul || (chapterDir ? fromDir[fromDir.length - 2] : '');
     const chap = meta.chapter || (chapterDir ? fromDir[fromDir.length - 1] : '');
-    const cutTitle = [meta.kategori, judul, chap].filter(Boolean).join(' · ');
+    const cutTitle = [chap, judul, meta.kategori].filter(Boolean).join(' · '); // chapter first: a long title is cut off at the end
     return (
       <div className="fixed inset-0 bg-black">
         <ManualPanelSelector images={pages} strip={strip ?? undefined} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" title={cutTitle || undefined} />
