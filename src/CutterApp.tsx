@@ -388,7 +388,6 @@ export default function CutterApp() {
           <span title="Folder utama">{info?.root}</span>
           <Button size="sm" variant="ghost" onClick={async () => { if (await desktop!.chooseRoot()) refresh(); }}>Ganti</Button>
           <SuwayomiImport onImported={() => setLibKey((k) => k + 1)} />
-          <Button size="sm" variant="outline" disabled={!!busy || !summary?.pages} onClick={train} title="Gaya Saya belajar dari semua potonganmu (sekitar 1 menit). Tekan setelah selesai memotong."><Brain className="w-4 h-4 mr-1" />Belajar</Button>
           <Button size="sm" variant={showSide ? 'secondary' : 'ghost'} onClick={toggleSide} title="Pintasan, belajar gaya potong, bantuan"><Brain className="w-4 h-4 mr-1" />Bantuan</Button>
         </div>
       </header>
