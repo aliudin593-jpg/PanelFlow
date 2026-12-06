@@ -219,17 +219,21 @@ async function makeVideo(args, cfg) {
           image = frame.replace(/\.png$/, '-putar.png');
           await new Promise((res, rej) => require('node:child_process').execFile(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', it.image, '-vf', turn === 'kiri' ? 'transpose=2' : 'transpose=1', image], (e) => (e ? rej(e) : res())));
         }
-        // long panel (much taller/wider than the screen): zoomed in (size adapts to the panel) and the camera slides along it, popping in with a jump
-        const scroll = v.longPanels !== false ? await composeScroll({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, speed: v.scrollSpeed || 150 }) : null;
+        const wav = path.join(abs('audio', rel), it.name + '.wav');
+        const hasAudio = it.text && fs.existsSync(wav);
+        const audioDuration = hasAudio ? wavDuration(wav) : null;
+        // long panel (much taller/wider than the screen): the camera slides along it, popping in with a jump.
+        // The scene lasts exactly as long as its narration (never silent stretches): when the slide would be too fast
+        // for that time, the panel is shown smaller (zoomed out) so the distance fits (Dicky, 6 Des 2026).
+        const seconds = audioDuration ? audioDuration + 0.4 : (v.minPanelSeconds || 2.5);
+        const scroll = v.longPanels !== false ? await composeScroll({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, speed: v.scrollSpeed || 150, seconds }) : null;
         if (!scroll) await composeFrame({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
         normal = scroll ? normal : normal + 1;
         const jump = !!scroll || (jumpEvery > 0 && normal % jumpEvery === 0); // every Nth normal panel also jumps in, then zooms and slides
         const sub = v.subtitles !== false && it.text
           ? await composeSubtitle({ ffmpeg, out: frame.replace(/\.png$/, '-sub.png'), workDir: work, width: W, height: H, subtitle: it.text, font: cfg.font })
           : null;
-        const wav = path.join(abs('audio', rel), it.name + '.wav');
-        const hasAudio = it.text && fs.existsSync(wav);
-        segs.push({ scroll: scroll ? scroll.kind : null, motion: turn && scroll && scroll.kind === 'wide' ? 'scrollright' : undefined, scrollSeconds: scroll ? Math.min(24, scroll.dist / (v.scrollSpeed || 150) + 1.4) : 0, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
+        segs.push({ scroll: scroll ? scroll.kind : null, motion: turn && scroll && scroll.kind === 'wide' ? 'scrollright' : undefined, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration, minDuration: v.minPanelSeconds || 2.5 });
       }
       // render in parts of up to 40 panels, one chapter never shares a part with another
       for (let i = 0; i < segs.length; i += 40) {
