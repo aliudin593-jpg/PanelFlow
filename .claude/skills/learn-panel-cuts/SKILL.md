@@ -153,3 +153,12 @@ work on a copy; never edit `cuts.jsonl` in place.
 Tell Dicky, in Indonesian and in plain words: how many pages were used, the
 score before and after (as %), the 2-3 style patterns you found, and what you
 changed. Open a pull request for code changes.
+
+## Dicky's corrections, 2026-12-06 (before/after screenshots)
+1. Never add blank (white/black gap) space to a box; trim to the art.
+2. Do not include far-away speed lines/streaks that are not near the character.
+3. Focus on the art only: stay inside the frame and never take a balloon from the neighbouring panel.
+4. Boxes 3-4x the length of a normal snap are wrong: split them (long strips with several scenes).
+5. Trim excess top and bottom when a box is too long.
+6. Two different scenes in one box (colour/background change) must be split in two.
+Use these as regression cases when tuning refine/edge rules.
