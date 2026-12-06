@@ -64,7 +64,7 @@ export interface StyleProfile {
   reject?: RejectModel;
   /** how he trims plain background / balloons and splits long boxes (learned) */
   refine?: RefineParams;
-  refineStats?: { pages: number; before: number; after: number };
+  refineStats?: { pages: number; before: number; after: number; forced?: string[] };
   /** leave-one-page-out: of the boxes he deleted, how many the filter now removes by itself */
   rejectStats?: { deletions: number; learned: number; keptWronglyDropped: number; balloonRule?: boolean };
   /** one entry per training run, oldest first: shows the cutter improving over time */
@@ -558,6 +558,21 @@ function tuneReject(model: RejectModel) {
     const score = hit - 4 * wrong;
     if (!best || score > best.score) best = { balloon, params, hit, wrong, score };
   }
+  // a lone balloon is never kept (Dicky's standing rule): if no balloon rule fit the strict limit, allow one
+  // that wrongly drops at most 4% of his kept boxes
+  if (best && !best.balloon) {
+    const loose = Math.max(2, Math.floor(keeps.length * 0.04));
+    let alt: typeof best | null = null;
+    for (const balloon of balloons.slice(1)) {
+      let hit = 0, wrong = 0;
+      dels.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evD[i], best!.params, model.deletions)) hit++; });
+      keeps.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evK[i], best!.params, model.deletions)) wrong++; });
+      if (wrong > loose || hit <= best.hit) continue;
+      const score = hit - 2 * wrong;
+      if (!alt || score > alt.score) alt = { balloon, params: best.params, hit, wrong, score };
+    }
+    if (alt) best = alt;
+  }
   if (best) { model.balloon = best.balloon; model.params = best.params; }
   return { deletions: dels.length, learned: best?.hit ?? 0, keptWronglyDropped: best?.wrong ?? 0, balloonRule: !!best?.balloon };
 }
@@ -738,7 +753,18 @@ function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
   const keep = best;
   for (const lineRun of [0, 0.35, 0.5, 0.7, 0.85]) for (const minFill of [0, 0.03, 0.05, 0.08, 0.12, 0.16]) for (const minTones of [0, 4, 6, 8]) tryP({ ...keep, lineRun, minFill, minTones });
   if (best !== keep) trimGrid();
-  return { params: best, stats: { pages: pre.length, before, after: bestS } };
+  // Dicky's standing rules (he said so himself, repeatedly): split at border lines and split too-tall boxes.
+  // Older cuts in the dataset may not show them yet, so keep each rule on unless it clearly costs fit (> 1 point).
+  const forced: string[] = [];
+  const prefer = (key: 'lineRun' | 'maxAspect', values: number[]) => {
+    if (best[key]) return;
+    let pick: RefineParams | null = null, pickS = -Infinity;
+    for (const v of values) { const rp = { ...best, [key]: v }; const sc = evalP(rp); if (sc > pickS) { pickS = sc; pick = rp; } }
+    if (pick && pickS >= bestS - 0.01) { best = pick; bestS = pickS; forced.push(key); }
+  };
+  prefer('lineRun', [0.5, 0.7, 0.85]);
+  prefer('maxAspect', [3, 2.2, 1.7]);
+  return { params: best, stats: { pages: pre.length, before, after: bestS, forced } };
 }
 
 function trainGroup(pages: PreparedPage[]) {

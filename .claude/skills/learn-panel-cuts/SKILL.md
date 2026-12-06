@@ -83,6 +83,8 @@ He has had to repeat these corrections; never ship a cutter change that breaks o
 6. A horizontal black/border line inside a long snap is a scene break: split there.
 7. Drop boxes that are only SFX lettering on a plain background.
 8. (App) the cutter shows Kategori · Judul · Chapter being cut.
+Rules 2, 5 and 6 are preferred ON in training (`refineStats.forced`, loose balloon rule up to 4% wrong drops):
+his older cuts predate some rules, so a learned 0 is only kept when the rule clearly hurts fit (> 1 point).
 Verify with a synthetic page that has each case (see `__refineTest` in cutLearning.ts) and, after install,
 report `refine`, `refineStats` and `rejectStats` from his real profile honestly.
 - Patterns Dicky always deletes (Dec 2026, Barbarian Chapter 4): the title logo on the first page,
