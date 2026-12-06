@@ -50,6 +50,13 @@ export default function CutterApp() {
   // the chapter's Asli folder the pages were loaded from: saving must not copy them into it again
   const [pagesFrom, setPagesFrom] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  // closing the window with a finished but unsaved cut asks first
+  useEffect(() => {
+    if (!pending) return;
+    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [pending]);
   const [target, setTarget] = useState<{ chapterDir: string; panels: string; pages: string; existing: number } | null>(null);
   const [mode, setMode] = useState<'replace' | 'append'>('replace');
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof datasetSummary>> | null>(null);
@@ -67,7 +74,7 @@ export default function CutterApp() {
     // older style profiles do not know the boxes Dicky deletes yet: learn them once, quietly, in the background
     (async () => {
       const [prof, sum] = await Promise.all([getStyleProfile(), datasetSummary()]);
-      if (prof && prof.reject) return;
+      if (prof && prof.reject && prof.reject.v === 2 && prof.refine && prof.refineStats?.rv === 3 && prof.edgeStats) return;
       if (!sum.corrections) return;
       await trainCutStyle();
       setSummary(await datasetSummary().catch(() => null));
@@ -138,6 +145,12 @@ export default function CutterApp() {
     setChapterName(withNum.length ? nextChapterName(withNum[withNum.length - 1]) : 'Chapter 1');
   }, [saveTitleDir, listing, selectedChapter, pickChapters]);
   const chapterDir = selectedChapter || (saveTitleDir && chapterName.trim() ? saveTitleDir + sepOf(saveTitleDir) + chapterName.trim().replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/g, '') : null);
+  // window title shows what is being cut
+  useEffect(() => {
+    const d = (chapterDir || '').split(/[\\/]/).filter(Boolean);
+    const name = [meta.chapter || (chapterDir ? d[d.length - 1] : ''), meta.judul || (chapterDir ? d[d.length - 2] : '')].filter(Boolean).join(' · ');
+    document.title = cutting && name ? `Memotong: ${name} — Panel Flow AI` : 'Panel Flow AI';
+  }, [cutting, meta, chapterDir]);
   // keep the save target in step
   useEffect(() => {
     if (!chapterDir) { setTarget(null); return; }
@@ -176,7 +189,17 @@ export default function CutterApp() {
     return () => window.removeEventListener('paste', onPaste);
   }, [cutting]);
 
+  // A finished cut that is not saved yet must never be lost by opening another chapter: save it first.
+  const saveBeforeLeaving = async (): Promise<boolean> => {
+    if (!pending) return true;
+    if (!target) { toast.error('Ada potongan yang belum disimpan. Pilih chapter tujuan lalu klik Simpan dulu.'); return false; }
+    toast.info(`Menyimpan potongan ${target.chapterDir.split(/[\\/]/).pop()} dulu...`);
+    await save(pending);
+    return true;
+  };
+
   const loadSavedPages = async () => {
+    if (!(await saveBeforeLeaving())) return;
     if (!desktop || !selectedChapter) { toast.info('Klik dulu chapter-nya di Library.'); return; }
     const t = await desktop.inspectFolder(selectedChapter);
     const urls = await desktop.loadPages(t.pages);
@@ -190,7 +213,8 @@ export default function CutterApp() {
   const fileRef = useRef<HTMLInputElement>(null);
   const dropRef = useRef<HTMLLabelElement>(null);
   // "+ Chapter": open the title, next chapter name is filled in, then ask for the pages
-  const addChapter = (dir: string) => {
+  const addChapter = async (dir: string) => {
+    if (!(await saveBeforeLeaving())) return;
     setSelectedChapter(null);
     setPage('lib');
     if (dir !== libDir) setLibDir(dir);
@@ -200,6 +224,7 @@ export default function CutterApp() {
   // "Potong" on a chapter card / double-click: its original pages go straight into the cutter
   const cutChapter = async (dir: string) => {
     if (!desktop) return;
+    if (!(await saveBeforeLeaving())) return;
     setBusy('Memuat halaman...');
     try {
       const t = await desktop.inspectFolder(dir);
@@ -306,7 +331,8 @@ export default function CutterApp() {
           toast.success(`Koreksi Gaya Saya dicatat: tebakan tadi cocok ${pct(before.accuracy)}`, {
             description: `Kamu menghapus ${before.removed}, menambah ${before.added}, menggeser ${before.adjusted} kotak. `
               + `Setelah belajar, tebakan untuk halaman yang sama cocok ${pct(after.accuracy)}`
-              + (after.removed < before.removed ? ` (${before.removed - after.removed} kotak yang kamu hapus tidak ditebak lagi).` : '.'),
+              + (after.removed < before.removed ? ` (${before.removed - after.removed} kotak yang kamu hapus tidak ditebak lagi).` : '.')
+              + (prof.edgeStats?.test ? ` Tepi kotak (diuji di ${prof.edgeStats.test} halaman terbarumu yang tidak dipakai belajar): ${pct(prof.edgeStats.before)} → ${pct(prof.edgeStats.after)}${prof.edgeStats.on ? '' : ', belum dipakai karena belum lebih baik'}.` : ''),
             duration: 20000,
           });
         } else toast.success(`Gaya potong diperbarui: kemiripan ${Math.round(prof.score * 100)}%`);
@@ -337,7 +363,8 @@ export default function CutterApp() {
     setBusy('Belajar gaya potong...');
     try {
       const prof = await trainCutStyle((m) => setBusy(m));
-      toast.success(`Kemiripan dengan potonganmu: ${Math.round(prof.score * 100)}% (sebelum belajar ${Math.round(prof.baselineScore * 100)}%)`, prof.rejectStats ? { description: `${prof.rejectStats.learned} dari ${prof.rejectStats.deletions} kotak yang pernah kamu hapus sekarang dikenali dan tidak ditebak lagi.` } : undefined);
+      toast.success(`Kemiripan dengan potonganmu: ${Math.round(prof.score * 100)}% (sebelum belajar ${Math.round(prof.baselineScore * 100)}%)`, prof.rejectStats ? { description: `${prof.rejectStats.learned} dari ${prof.rejectStats.deletions} kotak yang pernah kamu hapus sekarang dikenali dan tidak ditebak lagi.`
+        + (prof.edgeStats?.test ? ` Tepi kotak, diuji di ${prof.edgeStats.test} halaman terbarumu: ${Math.round(prof.edgeStats.before * 100)}% → ${Math.round(prof.edgeStats.after * 100)}%${prof.edgeStats.on ? '' : ' (belum dipakai)'}.` : '') } : undefined);
       await refresh();
     } catch (e: any) { toast.error(e?.message || String(e)); } finally { setBusy(null); }
   };
@@ -357,9 +384,14 @@ export default function CutterApp() {
   if (!desktop) return <div className="p-10 text-foreground">Aplikasi ini hanya berjalan sebagai aplikasi desktop.</div>;
 
   if (cutting) {
+    // header of the cutter: which title / chapter is being cut
+    const fromDir = (chapterDir || '').split(/[\\/]/).filter(Boolean);
+    const judul = meta.judul || (chapterDir ? fromDir[fromDir.length - 2] : '');
+    const chap = meta.chapter || (chapterDir ? fromDir[fromDir.length - 1] : '');
+    const cutTitle = [chap, judul, meta.kategori].filter(Boolean).join(' · '); // chapter first: a long title is cut off at the end
     return (
       <div className="fixed inset-0 bg-black">
-        <ManualPanelSelector images={pages} strip={strip ?? undefined} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" />
+        <ManualPanelSelector images={pages} strip={strip ?? undefined} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" title={cutTitle || undefined} />
       </div>
     );
   }

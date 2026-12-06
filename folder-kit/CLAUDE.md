@@ -20,6 +20,8 @@ tools\                                                  skrip + config.json (sua
 _belajar-potong\                                        data belajar gaya potong (dipakai aplikasi)
 ```
 
+Aturan potong Dicky (Gaya Saya harus mengikuti semuanya, jangan sampai dia mengulang revisi): ambil gambarnya saja, bukan balon chat; balon chat sendirian tidak diambil; kotak berhenti di garis bingkai di semua sisi (balon yang tembus bingkai tidak ikut); lewati ruang kosong dan latar polos; panel terlalu panjang dibagi; garis hitam/garis bingkai melintang di tengah potongan panjang = ganti adegan, dipisah; teks efek suara saja (mis. "WHUSH") tidak diambil. Detailnya di skill learn-panel-cuts.
+
 ## "buat naskah <Kategori>/<Judul>/<Chapter>"
 **Bahasa:** semua naskah dan suara HANYA Bahasa Indonesia, apa pun bahasa komiknya.
 **Hemat token** (token hanya terpakai di tahap ini; suara dan render video sepenuhnya skrip, 0 token):
@@ -59,10 +61,15 @@ berhenti dan laporkan; jangan pakai suara cadangan. Jangan tanya Dicky soal suar
 tanpa opsi tambahan, dengan nilai `config.video` sekarang (1920x1080, 30 fps, High, transisi 0.5, gerakan, subtitle,
 kartu judul, minPanelSeconds 2.5, tanpa musik). Cadangannya `tools\config.standar-chapter1.json`. Jangan ubah
 `config.video` kecuali Dicky sendiri yang meminta. Naskah: `_codex.txt` judul + `NN.txt` per panel, Bahasa Indonesia saja.
+Panel panjang (tinggi ≥ 1,5× lebar, atau lebar ≥ 2,4× tinggi): diperbesar sesuai panjang dan detailnya (45% sampai 100% layar, bukan selalu full screen), lalu kamera menyusuri panel perlahan (maks ±150 px/detik; panel tinggal lebih lama di layar kalau perlu), atas→bawah / kiri→kanan, muncul dengan "jump in". Setiap panel normal ke-4 juga jump in lalu zoom + geser. Otomatis (config.video.longPanels / jumpEvery / scrollSpeed), tanpa opsi.
+Panel yang gambarnya miring/menyamping: tulis nomornya di Potongan\_putar.txt ("80" = putar searah jarum jam, "80 kiri" = berlawanan); panel diputar lalu digeser kiri ke kanan.
 **Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
 (tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran), tanpa beep, atau
 laporan gagal kalau perintahnya error.
+**Menggabung video:** kalau chapter-chapternya SUDAH punya video, pakai `gabung` (menyambung file jadi, tanpa render ulang,
+tanpa menambah apa pun ke video; beberapa detik). Jangan render ulang hanya untuk menggabung. Video per chapter tetap utuh;
+hasil gabungan ada di `Video\<Kategori>\<Judul>\00 Gabungan Chapter A-Chapter B\` (awalan "00" supaya selalu paling atas di Explorer).
 **Satu video per chapter:** di folder `Video\...\<Chapter>\` hanya boleh ada satu video. Kalau render ulang,
 PINDAHKAN video lama (dan audio lama chapter itu) ke `_Arsip\` dengan struktur folder yang sama sebelum render;
 jangan simpan salinan "(lama)" di folder Video, dan jangan menghapus apa pun.
@@ -71,8 +78,8 @@ Jalankan dari folder ini (Remote Control):
 tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter
 tools\panelflow.cmd lembar "Manhwa/Judul/Chapter 1"          lembar panel bernomor untuk menulis naskah
 tools\panelflow.cmd video "Manhwa/Judul/Chapter 1"           1 chapter
-tools\panelflow.cmd video "Manhwa/Judul/Chapter 1" "Manhwa/Judul/Chapter 2"   gabung
-tools\panelflow.cmd video "Manhwa/Judul" --from 1 --to 10    gabung chapter ke-1 s/d ke-10
+tools\panelflow.cmd gabung "Manhwa/Judul" --from 1 --to 3   SAMBUNG video chapter yang SUDAH jadi: detik, tanpa render ulang
+tools\panelflow.cmd video "Manhwa/Judul" --from 1 --to 10    render ulang semua jadi satu (lambat; hanya bila chapternya belum punya video)
    opsi: --out "nama"  --no-subs  --no-cards  --no-motion  --portrait
 ```
 Skrip membuka VoiceStudio sendiri bila belum jalan, membuat audio yang belum ada (cache), lalu merender:

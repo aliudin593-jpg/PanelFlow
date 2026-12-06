@@ -54,6 +54,47 @@ he kept. `editStats` says what he did: `adjusted` (edges moved), `added`
   `profile.rejectStats` = leave-one-page-out check: of his deletions, how many the filter removes by
   itself, and how many kept boxes it would wrongly drop (must stay ~0; if not, raise the 0.6 vote or the
   minimum of 3 deleted neighbours in `rejects`).
+- The filter tunes itself (`tuneReject`): on every training it tests each deleted box against a model built
+  without that page, and picks the neighbour vote and an optional "lone balloon" rule (bright centre, little
+  ink, plain surroundings: `BalloonRule`) that catch the most deletions while wrongly dropping at most ~2% of
+  the boxes he kept. A lone speech balloon is something he never keeps; if `rejectStats.balloonRule` is false
+  while balloons still slip through, look at his kept boxes that resemble balloons (they block the rule) instead
+  of forcing it on. Old profiles (`reject.v` != 2) are retrained once at app start.
+- **Trim and split like Dicky** (`refineBoxes`, learned by `tuneRefine`): he keeps only the artwork. Rows
+  without art (blank space, a long plain/gradient colour background, speech balloons) are cut off the ends of
+  a guessed box, a long non-art stretch inside a box splits it in two, and a box taller than `maxAspect`
+  box-widths is split at the quietest rows (too-long crops look bad in the video). `artMin`, `gapRun` and
+  `maxAspect` are chosen on his own pages (guess vs final cut); 0 means he does not do it. `refineStats` shows
+  the match before/after on his pages.
+- **Frame borders and empty boxes** (also in `refineOne`, tuned by `tuneRefine`): `lineRun` splits a box at a
+  straight horizontal border/black line running across that share of its width (found on the full-size page,
+  kept in `Raster.line`), because a border line means a new scene, even when both sides are colourful. A piece
+  cut off by a border that holds under half the artwork of the main piece (a balloon poking over the frame, a
+  black strip) is dropped, so the box stops at the frame. `minFill` / `minTones` drop boxes with little
+  artwork or only a few flat tones (SFX lettering like "WHUSH" on a plain background, a balloon alone).
+
+- **Edge model** (`trainEdges` / `adjustEdges`, `profile.edges`): learned directly from where Dicky puts the top
+  and bottom of each box. Rows near his edges are described (art/streak/white/brightness outside vs inside,
+  frame line) and a logistic model learns which rows he picks; a guessed box's top/bottom moves to the most
+  likely row within a window. Honest check: fit on older pages, measured on his newest 25% (`edgeStats`), only
+  switched on when it beats the plain guess there. This is the part that keeps improving with each save.
+
+## Dicky's standing cut rules (check every Gaya Saya build against ALL of them)
+He has had to repeat these corrections; never ship a cutter change that breaks one:
+1. Keep the artwork (characters, scenery), not speech balloons: narration explains the dialogue.
+2. Never keep a lone speech balloon.
+3. Stop the box at the picture's frame border on every side; a balloon crossing the border stays outside.
+4. Skip blank space and long plain/gradient background.
+5. Split too-tall boxes the way he does (too-long crops look bad in the video).
+6. A horizontal black/border line inside a long snap is a scene break: split there.
+7. Drop boxes that are only SFX lettering on a plain background.
+8. (App) the cutter shows Chapter · Judul · Kategori being cut, opens at 30% view, and a finished cut that is not saved yet is saved automatically before another chapter opens (never lose a cut).
+9. Speed lines / streak effects above or below the art are not artwork (rows with left-right contrast but no
+   up-down contrast count as art 0). A border hidden in part by a balloon still counts when it starts at a box side.
+Rules 2, 5 and 6 are preferred ON in training (`refineStats.forced`, loose balloon rule up to 4% wrong drops):
+his older cuts predate some rules, so a learned 0 is only kept when the rule clearly hurts fit (> 1 point).
+Verify with a synthetic page that has each case (see `__refineTest` in cutLearning.ts) and, after install,
+report `refine`, `refineStats` and `rejectStats` from his real profile honestly.
 - Patterns Dicky always deletes (Dec 2026, Barbarian Chapter 4): the title logo on the first page,
   a box around only a speech balloon (he never keeps a balloon alone), narrow side strips on a mostly
   blank page, scanlator credit banners at the end. Never "fix" these by hand-coded rules; make sure

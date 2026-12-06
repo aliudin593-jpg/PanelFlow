@@ -127,6 +127,52 @@ async function composeFrame(o) {
 }
 
 /**
+ * Long panel (much taller or much wider than the screen): instead of a thin strip in
+ * the middle, the panel is zoomed in to fill the whole screen across its short side
+ * (tall: full width, wide: full height) and the camera later slides along it.
+ * Returns the still and which way it runs ('tall' | 'wide'), or null for a normal panel.
+ */
+const TALL = 1.5;  // height / width at or above this: tall panel
+const WIDE = 2.4;  // width / height at or above this: wide panel
+function longKind(w, h) {
+  if (h / w >= TALL) return 'tall';
+  if (w / h >= WIDE) return 'wide';
+  return null;
+}
+async function composeScroll(o) {
+  const W = o.width, H = o.height;
+  const { w, h } = await imageSize(o.ffmpeg, o.panel);
+  const kind = longKind(w, h);
+  if (!kind) return null;
+  // Size adapts to the panel (Dicky, 6 Des 2026: "jangan terlalu berpatokan di 55%"): a panel that is only a little
+  // long gets 80-90% of the screen, a very long one ~55%, and a detailed picture (many bytes per pixel) gets up to
+  // 100%. Capped so the slide never needs more than ~16.6 s at the slide speed (it stays slow).
+  const m = Math.round(0.08 * Math.min(W, H));
+  const r = kind === 'tall' ? h / w : w / h;
+  let bpp = 1.2;
+  try { bpp = fs.statSync(o.panel).size / (w * h); } catch {}
+  const detail = bpp >= 1.8 ? 0.15 : bpp >= 1.5 ? 0.1 : 0;
+  const speed = o.speed || 150, maxDist = 16.6 * speed;
+  let f;
+  if (kind === 'tall') f = (r < 2 ? 0.85 : r < 2.6 ? 0.75 : r < 3.3 ? 0.65 : 0.55) + detail;
+  else f = (r < 3 ? 0.9 : 0.8) + detail;
+  const side = kind === 'tall' ? W : H, across = kind === 'tall' ? H : W;
+  f = Math.max(0.45, Math.min(1, f, (across - 2 * m + maxDist) / (side * r)));
+  let CW = W, CH = H, fw, fh;
+  if (kind === 'tall') { fw = even(W * f); fh = even((fw * h) / w); CH = Math.max(even(H), fh + 2 * m); }
+  else { fh = even(H * f); fw = even((fh * w) / h); CW = Math.max(even(W), fw + 2 * m); }
+  const x = Math.round((CW - fw) / 2), y = Math.round((CH - fh) / 2), bd = 3;
+  const chain = [
+    `[0:v]split=2[a][b]`,
+    `[a]scale=${CW}:${CH}:force_original_aspect_ratio=increase:flags=bilinear,crop=${CW}:${CH},gblur=sigma=28,eq=brightness=-0.12:saturation=0.9,vignette=angle=PI/4[bg]`,
+    `[b]scale=${fw}:${fh}:flags=lanczos,format=rgba,pad=${fw + 2 * bd}:${fh + 2 * bd}:${bd}:${bd}:color=white@0.6[fg]`,
+    `[bg][fg]overlay=${x - bd}:${y - bd}:format=auto,setsar=1[v]`,
+  ];
+  await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.panel), '-filter_complex', chain.join(';'), '-map', '[v]', '-frames:v', '1', path.resolve(o.out)], o.workDir);
+  return { out: o.out, kind, dist: kind === 'tall' ? CH - H : CW - W };
+}
+
+/**
  * Subtitle as a separate transparent W x H picture, laid over the video AFTER the
  * camera move, so the text stays still while the picture zooms / pans.
  * Returns null when there is no text (or no drawtext in this ffmpeg).
@@ -170,4 +216,4 @@ async function composeTitleCard(o) {
   return o.out;
 }
 
-module.exports = { composeFrame, composeSubtitle, composeTitleCard, imageSize, wrap, findFont };
+module.exports = { composeScroll, longKind, composeFrame, composeSubtitle, composeTitleCard, imageSize, wrap, findFont };

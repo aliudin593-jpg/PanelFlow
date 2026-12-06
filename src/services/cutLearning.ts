@@ -62,8 +62,15 @@ export interface StyleProfile {
   scores: Record<string, { pages: number; score: number; baseline: number }>;
   /** boxes Dicky deletes from Gaya Saya guesses (logo, lone speech balloon, credit banner, empty strip ...) */
   reject?: RejectModel;
+  /** how he trims plain background / balloons and splits long boxes (learned) */
+  refine?: RefineParams;
+  refineStats?: { pages: number; before: number; after: number; forced?: string[]; rv?: number };
   /** leave-one-page-out: of the boxes he deleted, how many the filter now removes by itself */
-  rejectStats?: { deletions: number; learned: number; keptWronglyDropped: number };
+  rejectStats?: { deletions: number; learned: number; keptWronglyDropped: number; balloonRule?: boolean };
+  /** learned top/bottom edge placement (see trainEdges) */
+  edges?: EdgeModel;
+  /** honest check on his newest pages (not used to fit): match before/after the edge model */
+  edgeStats?: { pages: number; test: number; before: number; after: number; on: boolean };
   /** one entry per training run, oldest first: shows the cutter improving over time */
   history?: { trainedAt: string; pages: number; score: number; baseline: number; suggestionAccuracy: number | null }[];
 }
@@ -150,7 +157,7 @@ export async function imageSize(url: string) {
   return { width: img.naturalWidth, height: img.naturalHeight };
 }
 
-interface Raster { W: number; H: number; lum: Uint8Array; sat: Uint8Array }
+interface Raster { W: number; H: number; lum: Uint8Array; sat: Uint8Array; /** pooled straight-line pixels (frame borders), see shrinkRaster */ line?: Uint8Array }
 
 async function rasterize(url: string, targetW = 300, maxH = 9000): Promise<Raster> {
   const img = await loadImage(url);
@@ -382,7 +389,7 @@ function readingDirectionOf(recs: CutRecord[]): CutParams['readingDirection'] {
 
 const median = (xs: number[]) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-interface PreparedPage { rec: CutRecord; integrals: Map<string, Integral>; examples: RejectExample[] }
+interface PreparedPage { rec: CutRecord; integrals: Map<string, Integral>; examples: RejectExample[]; small?: Raster }
 
 async function preparePage(rec: CutRecord): Promise<PreparedPage | null> {
   const url = await pageImageFor(rec);
@@ -390,14 +397,20 @@ async function preparePage(rec: CutRecord): Promise<PreparedPage | null> {
   const r = await rasterize(url);
   const integrals = new Map<string, Integral>();
   for (const bg of GRID.bgLight) for (const dk of GRID.darkGutters) integrals.set(`${bg}:${dk}`, inkIntegral(r, bg, dk));
-  return { rec, integrals, examples: rejectExamplesOf(rec, r) };
+  return { rec, integrals, examples: rejectExamplesOf(rec, r), small: shrinkRaster(r, 120) };
 }
 
 // ---------------------------------------------------------------------------
 // "Dicky deletes this": learned from the Gaya Saya boxes he removed before saving
 // ---------------------------------------------------------------------------
-export interface RejectExample { f: number[]; h: string; del: 0 | 1 }
-export interface RejectModel { examples: RejectExample[]; scale: number[]; deletions: number }
+export interface RejectExample { f: number[]; h: string; del: 0 | 1; p?: number }
+export interface RejectParams { k: number; vote: number; minDel: number }
+/** "balloon on its own": bright centre with little ink, plain (white or dark) surroundings, no artwork */
+export interface BalloonRule { centerWhite: number; ringPlain: number; maxCenterDark: number }
+export interface RejectModel {
+  v: 2; examples: RejectExample[]; scale: number[]; deletions: number;
+  params: RejectParams; balloon: BalloonRule | null;
+}
 
 /** What a box looks like: size, shape, brightness, colour, ink, plain background, edges. */
 function boxFeatures(r: Raster, b: Box): number[] | null {
@@ -406,6 +419,8 @@ function boxFeatures(r: Raster, b: Box): number[] | null {
   if (x1 - x0 < 3 || y1 - y0 < 3) return null;
   const step = Math.max(1, Math.floor(Math.sqrt(((x1 - x0) * (y1 - y0)) / 6000)));
   let n = 0, sl = 0, sl2 = 0, ss = 0, ink = 0, white = 0, black = 0, edge = 0;
+  let nC = 0, wC = 0, dC = 0, nR = 0, pR = 0;
+  const bw = x1 - x0, bh = y1 - y0;
   for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) {
     const p = y * r.W + x, l = r.lum[p];
     n++; sl += l; sl2 += l * l; ss += r.sat[p];
@@ -413,10 +428,14 @@ function boxFeatures(r: Raster, b: Box): number[] | null {
     if (l > 225) white++;
     if (l < 25) black++;
     if (x + 1 < x1 && Math.abs(l - r.lum[p + 1]) > 45) edge++;
+    const cx = (x - x0) / bw, cy = (y - y0) / bh;
+    if (cx > 0.25 && cx < 0.75 && cy > 0.25 && cy < 0.75) { nC++; if (l > 225) wC++; if (l < 90) dC++; }
+    else if (cx < 0.12 || cx > 0.88 || cy < 0.12 || cy > 0.88) { nR++; if (l > 225 || l < 60) pR++; }
   }
   const mean = sl / n, std = Math.sqrt(Math.max(0, sl2 / n - mean * mean));
   const hw = (y1 - y0) / r.W; // height in page widths
-  return [b.w, Math.min(hw, 3), Math.log((x1 - x0) / (y1 - y0)), mean / 255, std / 128, ss / n / 255, ink / n, white / n, black / n, edge / n];
+  return [b.w, Math.min(hw, 3), Math.log((x1 - x0) / (y1 - y0)), mean / 255, std / 128, ss / n / 255, ink / n, white / n, black / n, edge / n,
+    nC ? wC / nC : 0, nC ? dC / nC : 0, nR ? pR / nR : 0];
 }
 
 /** 64-bit difference hash of the box: the same logo / credit banner gives (almost) the same hash in every chapter. */
@@ -478,27 +497,410 @@ function buildRejectModel(examples: RejectExample[]): RejectModel | undefined {
     const v = ex.map((e) => e.f[d]); const m = v.reduce((a, b) => a + b, 0) / v.length;
     return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length) || 1;
   });
-  return { examples: ex, scale, deletions: dels.length };
+  return { v: 2, examples: ex, scale, deletions: dels.length, params: { k: 7, vote: 0.6, minDel: 3 }, balloon: null };
 }
 
-/** Would Dicky delete this guessed box? Same picture as a box he deleted, or most look-alike boxes were deleted. */
-function rejects(model: RejectModel, f: number[], h: string): boolean {
+const isBalloon = (f: number[], b: BalloonRule | null) => !!b && f[10] >= b.centerWhite && f[11] <= b.maxCenterDark && f[12] >= b.ringPlain;
+
+interface RejectEvidence { hash: boolean; near: { del: boolean; d: number }[] }
+
+/** What the learned examples say about one box (examples of page `exclude` are ignored: used to test fairly). */
+function evidenceFor(model: RejectModel, f: number[], h: string, exclude?: number): RejectEvidence {
   let bestDel = 99, bestKeep = 99;
-  for (const e of model.examples) { const d = hamming(h, e.h); if (e.del) bestDel = Math.min(bestDel, d); else bestKeep = Math.min(bestKeep, d); }
+  const dist: { del: boolean; d: number }[] = [];
+  for (const e of model.examples) {
+    if (exclude !== undefined && e.p === exclude) continue;
+    const d = hamming(h, e.h); if (e.del) bestDel = Math.min(bestDel, d); else bestKeep = Math.min(bestKeep, d);
+    if (e.f.length !== f.length) continue;
+    let s2 = 0; for (let i = 0; i < f.length; i++) s2 += ((e.f[i] - f[i]) / model.scale[i]) ** 2;
+    dist.push({ del: !!e.del, d: Math.sqrt(s2) });
+  }
   const texture = h.split('').reduce((n, c) => n + (parseInt(c, 16).toString(2).match(/1/g)?.length || 0), 0);
-  if (texture >= 8 && texture <= 56 && bestDel <= 8 && bestDel < bestKeep) return true; // plain areas all hash alike
-  if (model.deletions < 3) return false;
-  const near = model.examples
-    .map((e) => ({ e, d: Math.sqrt(e.f.reduce((s, v, i) => s + ((v - f[i]) / model.scale[i]) ** 2, 0)) }))
-    .sort((a, b) => a.d - b.d).slice(0, 7);
+  dist.sort((a, b) => a.d - b.d);
+  return { hash: texture >= 8 && texture <= 56 && bestDel <= 8 && bestDel < bestKeep, near: dist.slice(0, 9) };
+}
+
+function decide(ev: RejectEvidence, p: RejectParams, deletions: number): boolean {
+  if (ev.hash) return true; // same picture as a box he deleted (logo, credit banner)
+  if (deletions < 3) return false;
+  const near = ev.near.slice(0, p.k);
   let wd = 0, wt = 0;
-  for (const { e, d } of near) { const w = 1 / (d + 0.05); wt += w; if (e.del) wd += w; }
-  return wt > 0 && wd / wt > 0.6 && near.filter((x) => x.e.del).length >= 3;
+  for (const x of near) { const w = 1 / (x.d + 0.05); wt += w; if (x.del) wd += w; }
+  return wt > 0 && wd / wt > p.vote && near.filter((x) => x.del).length >= p.minDel;
+}
+
+/** Would Dicky delete this guessed box? */
+function rejects(model: RejectModel, f: number[], h: string): boolean {
+  if (isBalloon(f, model.balloon)) return true;
+  return decide(evidenceFor(model, f, h), model.params, model.deletions);
 }
 
 function filterRejected(model: RejectModel | undefined, r: Raster, boxes: Box[]): Box[] {
-  if (!model) return boxes;
+  if (!model || model.v !== 2) return boxes;
   return boxes.filter((b) => { const f = boxFeatures(r, b); return !f || !rejects(model, f, boxHash(r, b)); });
+}
+
+/**
+ * Tune the filter on Dicky's own boxes. Every deleted box is tested against a model built WITHOUT its page,
+ * every kept box must survive. Chooses the balloon rule and the neighbour vote that catch the most deletions
+ * while wrongly dropping at most ~2% of what he kept.
+ */
+function tuneReject(model: RejectModel) {
+  const dels = model.examples.filter((e) => e.del), keeps = model.examples.filter((e) => !e.del);
+  const evD = dels.map((e) => evidenceFor(model, e.f, e.h, e.p));
+  const evK = keeps.map((e) => evidenceFor(model, e.f, e.h, e.p));
+  const maxWrong = Math.max(1, Math.floor(keeps.length * 0.02));
+  let best: { balloon: BalloonRule | null; params: RejectParams; hit: number; wrong: number; score: number } | null = null;
+  const balloons: (BalloonRule | null)[] = [null];
+  for (const a of [0.45, 0.55, 0.65]) for (const b of [0.3, 0.45, 0.6]) for (const c of [0.3, 0.45]) balloons.push({ centerWhite: a, ringPlain: b, maxCenterDark: c });
+  for (const balloon of balloons) for (const k of [5, 7, 9]) for (const vote of [0.4, 0.5, 0.6]) for (const minDel of [2, 3]) {
+    const params = { k, vote, minDel };
+    let hit = 0, wrong = 0;
+    dels.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evD[i], params, model.deletions)) hit++; });
+    keeps.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evK[i], params, model.deletions)) wrong++; });
+    if (wrong > maxWrong) continue;
+    const score = hit - 4 * wrong;
+    if (!best || score > best.score) best = { balloon, params, hit, wrong, score };
+  }
+  // a lone balloon is never kept (Dicky's standing rule): if no balloon rule fit the strict limit, allow one
+  // that wrongly drops at most 4% of his kept boxes
+  if (best && !best.balloon) {
+    const loose = Math.max(2, Math.floor(keeps.length * 0.04));
+    let alt: typeof best | null = null;
+    for (const balloon of balloons.slice(1)) {
+      let hit = 0, wrong = 0;
+      dels.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evD[i], best!.params, model.deletions)) hit++; });
+      keeps.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evK[i], best!.params, model.deletions)) wrong++; });
+      if (wrong > loose || hit <= best.hit) continue;
+      const score = hit - 2 * wrong;
+      if (!alt || score > alt.score) alt = { balloon, params: best.params, hit, wrong, score };
+    }
+    if (alt) best = alt;
+  }
+  if (best) { model.balloon = best.balloon; model.params = best.params; }
+  return { deletions: dels.length, learned: best?.hit ?? 0, keptWronglyDropped: best?.wrong ?? 0, balloonRule: !!best?.balloon };
+}
+
+// ---------------------------------------------------------------------------
+// Refine guessed boxes the way Dicky does: keep the artwork, leave out blank/plain background and speech
+// balloons at the ends, cut long plain stretches out of the middle, and split boxes that are too tall to watch.
+// All three settings are learned from his own cuts (0 = he does not do it).
+// ---------------------------------------------------------------------------
+export interface RefineParams {
+  artMin: number; gapRun: number; maxAspect: number;
+  /** split at a straight horizontal frame/border line that runs across at least this share of the box width (0 = off) */
+  lineRun?: number;
+  /** drop a box whose average artwork share is below this: lone SFX lettering, balloons on plain background (0 = off) */
+  minFill?: number;
+  /** drop a box with fewer than this many distinct tones (brightness x colour): lettering on a flat background (0 = off) */
+  minTones?: number;
+}
+export const NO_REFINE: RefineParams = { artMin: 0, gapRun: 0, maxAspect: 0, lineRun: 0, minFill: 0, minTones: 0 };
+
+function shrinkRaster(r: Raster, W2: number): Raster {
+  if (r.W <= W2) return r;
+  const f = r.W / W2, H2 = Math.max(1, Math.round(r.H / f));
+  const lum = new Uint8Array(W2 * H2), sat = new Uint8Array(W2 * H2), line = new Uint8Array(W2 * H2);
+  for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) {
+    const p = Math.min(r.H - 1, Math.floor(y * f)) * r.W + Math.min(r.W - 1, Math.floor(x * f));
+    lum[y * W2 + x] = r.lum[p]; sat[y * W2 + x] = r.sat[p];
+  }
+  // frame borders: a thin dark line or a sharp horizontal step, found at full size and kept (OR) in the small cell,
+  // so a 1-pixel border is not lost when the picture is shrunk
+  const L = r.lum, W = r.W;
+  for (let y = 2; y < r.H - 2; y++) {
+    const y2 = Math.min(H2 - 1, Math.floor(y / f));
+    for (let x = 0; x < W; x++) {
+      const p = y * W + x, l = L[p];
+      const step = Math.abs(L[p - W] - L[p + W]) > 45;
+      const thin = l + 40 < L[p - 2 * W] && l + 40 < L[p + 2 * W];
+      if (step || thin) line[y2 * W2 + Math.min(W2 - 1, Math.floor(x / f))] = 1;
+    }
+  }
+  return { W: W2, H: H2, lum, sat, line };
+}
+
+/** Rows of the box crossed by a straight horizontal line over at least `run` of its width (frame border / scene break). */
+function lineRows(r: Raster, b: Box, run: number, y0: number, n: number): Uint8Array {
+  const out = new Uint8Array(n);
+  if (!r.line || !run) return out;
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W)), bw = Math.max(1, x1 - x0);
+  for (let j = 0; j < n; j++) {
+    const row = (y0 + j) * r.W; let best = 0, cur = 0;
+    for (let x = x0; x < x1; x++) { if (r.line[row + x]) { cur++; if (cur > best) best = cur; } else cur = 0; }
+    // a frame border is often hidden in part by a balloon crossing it: a line that starts at the box's left or
+    // right side counts when it runs over 60% of the required share
+    let left = 0, right = 0;
+    while (x0 + left < x1 && r.line[row + x0 + left]) left++;
+    while (x1 - 1 - right >= x0 && r.line[row + x1 - 1 - right]) right++;
+    if (best / bw >= run || Math.max(left, right) / bw >= run * 0.6) out[j] = 1;
+  }
+  return out;
+}
+
+/** Per row of the box: share of "artwork" pixels (textured and not paper-white). Plain colour, gradients = 0. */
+function rowArt(r: Raster, b: Box): { y0: number; art: Float32Array } {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W - 1, Math.ceil((b.x + b.w) * r.W));
+  const y0 = Math.max(0, Math.floor(b.y * r.H)), y1 = Math.min(r.H - 1, Math.ceil((b.y + b.h) * r.H));
+  const n = Math.max(0, y1 - y0), raw = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    const y = y0 + j; let a = 0, c = 0, streak = 0;
+    for (let x = x0; x < x1; x++) {
+      const p = y * r.W + x, l = r.lum[p];
+      const dx = Math.abs(l - r.lum[p + 1]), dy = y + 1 < r.H ? Math.abs(l - r.lum[p + r.W]) : 0;
+      c++; if ((dx > 18 || dy > 18) && l < 215) a++;
+      if (dx > 18 && dy < 8) streak++;
+    }
+    // speed lines / vertical streak effects: lots of left-right contrast but none up-down -> an effect, not artwork
+    raw[j] = c && streak / c < 0.25 ? a / c : 0;
+  }
+  const art = new Float32Array(n), w = 2; // smooth over 5 rows so a line of text or one thin stroke does not decide
+  for (let j = 0; j < n; j++) { let s = 0, k = 0; for (let d = -w; d <= w; d++) if (j + d >= 0 && j + d < n) { s += raw[j + d]; k++; } art[j] = s / k; }
+  return { y0, art };
+}
+
+interface RowInfo { y0: number; art: Float32Array; lines?: Map<number, Uint8Array> }
+
+/** How many distinct tones (8 brightness x 4 colour steps) cover at least 1.5% of the rows a..z of the box each. */
+function tonesOf(r: Raster, b: Box, y0: number, a: number, z: number): number {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
+  const hist = new Uint32Array(32); let n = 0;
+  for (let y = y0 + a; y < Math.min(r.H, y0 + z); y++) for (let x = x0; x < x1; x++) { const p = y * r.W + x; hist[(r.lum[p] >> 5) * 4 + (r.sat[p] >> 6)]++; n++; }
+  let k = 0; for (const h of hist) if (h >= 0.015 * n) k++;
+  return k;
+}
+
+function refineOne(r: Raster, b: Box, rp: RefineParams, rows?: RowInfo): Box[] {
+  const lineRun = rp.lineRun || 0, minFill = rp.minFill || 0, minTones = rp.minTones || 0;
+  if (!rp.artMin && !rp.maxAspect && !lineRun && !minFill && !minTones) return [b];
+  const info: RowInfo = rows || rowArt(r, b);
+  const { y0, art } = info;
+  const n = art.length, wPx = b.w * r.W;
+  if (!n) return [b];
+  const mean = (a: number, z: number) => { let s = 0; for (let j = a; j < z; j++) s += art[j]; return z > a ? s / (z - a) : 0; };
+  // 1) frame borders: a straight line across the box is the edge of a picture / a scene break -> separate pieces.
+  //    A piece cut off by a border that holds much less artwork than the main piece (a balloon poking over the
+  //    frame, a strip of black) is dropped.
+  let pieces: [number, number][] = [[0, n]];
+  if (lineRun) {
+    let ln = info.lines?.get(lineRun);
+    if (!ln) { ln = lineRows(r, b, lineRun, y0, n); info.lines?.set(lineRun, ln); }
+    pieces = [];
+    let start = 0;
+    for (let j = 0; j < n; j++) {
+      if (!ln[j]) continue;
+      let k = j; while (k + 1 < n && ln[k + 1]) k++;
+      if (j - start > 0) pieces.push([start, j]);
+      start = k + 1; j = k;
+    }
+    if (n - start > 0) pieces.push([start, n]);
+    pieces = pieces.filter(([a, z]) => z - a >= 0.12 * wPx);
+    if (pieces.length > 1) {
+      const top = Math.max(...pieces.map(([a, z]) => mean(a, z)));
+      pieces = pieces.filter(([a, z]) => mean(a, z) >= 0.5 * top);
+    }
+    if (!pieces.length) pieces = [[0, n]];
+  }
+  // 2) artwork segments inside each piece; a run of non-art rows shorter than gapRun (in box widths) stays inside
+  let segs: [number, number][] = [];
+  for (const [pa, pz] of pieces) {
+    if (!rp.artMin) { segs.push([pa, pz]); continue; }
+    const minGap = rp.gapRun ? rp.gapRun * wPx : Infinity;
+    const local: [number, number][] = [];
+    let start = -1, lastArt = -1;
+    for (let j = pa; j < pz; j++) {
+      if (art[j] >= rp.artMin) {
+        if (start < 0) start = j;
+        else if (j - lastArt - 1 >= minGap) { local.push([start, lastArt + 1]); start = j; }
+        lastArt = j;
+      }
+    }
+    if (start >= 0) local.push([start, lastArt + 1]);
+    const kept = local.filter(([a, z]) => z - a >= 0.12 * wPx);
+    segs.push(...(kept.length ? kept : [[pa, pz] as [number, number]])); // nothing clearly art: leave it to the delete filter
+  }
+  // 3) mostly empty boxes (SFX lettering on plain background, a balloon on its own): not artwork
+  if (minFill) segs = segs.filter(([a, z]) => mean(a, z) >= minFill);
+  if (minTones) segs = segs.filter(([a, z]) => tonesOf(r, b, y0, a, z) >= minTones);
+  // 4) too tall to watch: split at the quietest rows near even split points
+  const out: [number, number][] = [];
+  for (const [a, z] of segs) {
+    const h = z - a;
+    if (!rp.maxAspect || h <= rp.maxAspect * wPx) { out.push([a, z]); continue; }
+    const parts = Math.ceil(h / (rp.maxAspect * wPx));
+    let prev = a;
+    for (let k = 1; k < parts; k++) {
+      const target = a + (h * k) / parts, win = h / parts * 0.3;
+      let best = Math.round(target), bestV = Infinity;
+      for (let j = Math.max(prev + 1, Math.round(target - win)); j <= Math.min(z - 2, Math.round(target + win)); j++) if (art[j] < bestV) { bestV = art[j]; best = j; }
+      out.push([prev, best]); prev = best;
+    }
+    out.push([prev, z]);
+  }
+  return out.map(([a, z]) => ({ x: b.x, w: b.w, y: (y0 + a) / r.H, h: (z - a) / r.H, order: b.order }));
+}
+
+export function refineBoxes(r: Raster, boxes: Box[], rp: RefineParams | undefined): Box[] {
+  if (!rp) return boxes;
+  return boxes.flatMap((b) => refineOne(r, b, rp)).map((b, i) => ({ ...b, order: i }));
+}
+
+/** Pick the refine settings that bring the guesses closest to Dicky's final cuts (0 = leave as is). */
+function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
+  const pre = pages.map((pg) => ({ ...pg, rows: pg.base.map((b): RowInfo => ({ ...rowArt(pg.r, b), lines: new Map() })) }));
+  const evalP = (rp: RefineParams) => pre.reduce((s, pg) => s + pageScore(pg.base.flatMap((b, i) => refineOne(pg.r, b, rp, pg.rows[i])), pg.truth), 0) / Math.max(1, pre.length);
+  const before = evalP(NO_REFINE);
+  let best: RefineParams = NO_REFINE, bestS = before;
+  const tryP = (rp: RefineParams) => { const sc = evalP(rp); if (sc > bestS + 0.002) { bestS = sc; best = rp; } };
+  const trimGrid = () => {
+    const keep = best;
+    for (const artMin of [0, 0.04, 0.07, 0.1, 0.14, 0.2]) for (const gapRun of [0, 0.15, 0.3, 0.5]) for (const maxAspect of [0, 1, 1.3, 1.7, 2.2, 3]) {
+      if (!artMin && gapRun) continue;
+      tryP({ ...keep, artMin, gapRun, maxAspect });
+    }
+  };
+  trimGrid();
+  // frame borders and empty boxes, on top of the best trim; then the trim once more with them on
+  const keep = best;
+  for (const lineRun of [0, 0.35, 0.5, 0.7, 0.85]) for (const minFill of [0, 0.03, 0.05, 0.08, 0.12, 0.16]) for (const minTones of [0, 4, 6, 8]) tryP({ ...keep, lineRun, minFill, minTones });
+  if (best !== keep) trimGrid();
+  // Dicky's standing rules (he said so himself, repeatedly): split at border lines and split too-tall boxes.
+  // Older cuts in the dataset may not show them yet, so keep each rule on unless it clearly costs fit (> 1 point).
+  const forced: string[] = [];
+  const prefer = (key: 'lineRun' | 'maxAspect', values: number[]) => {
+    if (best[key]) return;
+    let pick: RefineParams | null = null, pickS = -Infinity;
+    for (const v of values) { const rp = { ...best, [key]: v }; const sc = evalP(rp); if (sc > pickS) { pickS = sc; pick = rp; } }
+    if (pick && pickS >= bestS - 0.01) { best = pick; bestS = pickS; forced.push(key); }
+  };
+  prefer('lineRun', [0.5, 0.7, 0.85]);
+  prefer('maxAspect', [3, 2.2, 1.7]);
+  return { params: best, stats: { pages: pre.length, before, after: bestS, forced, rv: 3 } };
+}
+
+// ---------------------------------------------------------------------------
+// Edge model: learned straight from WHERE Dicky puts the top and bottom of his boxes.
+// For every row near a box edge we describe what lies outside and inside (artwork, frame line, speed lines,
+// white/plain background, brightness) and a small logistic model learns which rows he picks as an edge.
+// A guessed box's top/bottom then moves to the row he would most likely pick.
+// ---------------------------------------------------------------------------
+export interface EdgeModel { v: 1; w: number[]; win: number; minP: number }
+const EDGE_K = 6;
+
+interface RowFeat { art: Float32Array; line: Float32Array; streak: Float32Array; white: Float32Array; lum: Float32Array; std: Float32Array }
+function rowFeatures(r: Raster, x0f: number, x1f: number): RowFeat {
+  const H = r.H, x0 = Math.max(0, Math.floor(x0f * r.W)), x1 = Math.min(r.W - 1, Math.ceil(x1f * r.W)), bw = Math.max(1, x1 - x0);
+  const f: RowFeat = { art: new Float32Array(H), line: new Float32Array(H), streak: new Float32Array(H), white: new Float32Array(H), lum: new Float32Array(H), std: new Float32Array(H) };
+  for (let y = 0; y < H; y++) {
+    let a = 0, st = 0, wh = 0, s = 0, s2 = 0, run = 0, best = 0;
+    for (let x = x0; x < x1; x++) {
+      const p = y * r.W + x, l = r.lum[p];
+      const dx = Math.abs(l - r.lum[p + 1]), dy = y + 1 < H ? Math.abs(l - r.lum[p + r.W]) : 0;
+      if ((dx > 18 || dy > 18) && l < 215) a++;
+      if (dx > 18 && dy < 8) st++;
+      if (l > 230) wh++;
+      s += l; s2 += l * l;
+      if (r.line?.[p]) { run++; if (run > best) best = run; } else run = 0;
+    }
+    const m = s / bw;
+    f.art[y] = a / bw; f.streak[y] = st / bw; f.white[y] = wh / bw; f.lum[y] = m / 255;
+    f.std[y] = Math.sqrt(Math.max(0, s2 / bw - m * m)) / 128; f.line[y] = best / bw;
+  }
+  return f;
+}
+
+/** Features of row j as an edge; d = +1 for a top edge (inside is below), -1 for a bottom edge. */
+function edgeFeat(f: RowFeat, j: number, d: 1 | -1): number[] {
+  const H = f.art.length;
+  const avg = (a: Float32Array, from: number, step: number) => { let s = 0, k = 0; for (let i = 1; i <= EDGE_K; i++) { const y = from + step * i; if (y >= 0 && y < H) { s += a[y]; k++; } } return k ? s / k : 0; };
+  const near = (a: Float32Array) => Math.max(a[Math.max(0, j - 1)], a[j], a[Math.min(H - 1, j + 1)]);
+  const ai = avg(f.art, j, d), ao = avg(f.art, j, -d as 1 | -1);
+  const si = avg(f.streak, j, d), so = avg(f.streak, j, -d as 1 | -1);
+  const wi = avg(f.white, j, d), wo = avg(f.white, j, -d as 1 | -1);
+  const li = avg(f.lum, j, d), lo = avg(f.lum, j, -d as 1 | -1);
+  const di = avg(f.std, j, d), dO = avg(f.std, j, -d as 1 | -1);
+  return [1, ai, ao, ai - ao, near(f.line), Math.max(f.line[Math.max(0, j - d)], f.line[Math.max(0, Math.min(H - 1, j - 2 * d))]), si, so, so - si, wi, wo, wo - wi, li, lo, Math.abs(li - lo), di, dO, di - dO];
+}
+const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
+const dot = (w: number[], x: number[]) => { let s = 0; for (let i = 0; i < x.length; i++) s += w[i] * x[i]; return s; };
+
+interface EdgeSample { x: number[]; y: 0 | 1; g: number }
+/** Samples around his real edges: rows within the search window, label 1 within one row of his edge. */
+function edgeSamples(r: Raster, base: Box[], truth: Box[], win: number, g: number): EdgeSample[] {
+  const out: EdgeSample[] = [];
+  for (const m of matchBoxes(base, truth, 0.2)) {
+    const b = base[m.p], t = truth[m.t];
+    const f = rowFeatures(r, Math.min(b.x, t.x), Math.max(b.x + b.w, t.x + t.w));
+    const wRows = Math.max(4, Math.round(win * b.w * r.W));
+    for (const [edge, guess, d] of [[t.y, b.y, 1], [t.y + t.h, b.y + b.h, -1]] as [number, number, 1 | -1][]) {
+      const tj = Math.round(edge * r.H), gj = Math.round(guess * r.H);
+      const lo = Math.max(1, Math.min(tj, gj) - wRows), hi = Math.min(r.H - 2, Math.max(tj, gj) + wRows);
+      for (let j = lo; j <= hi; j++) out.push({ x: edgeFeat(f, j, d), y: Math.abs(j - tj) <= 1 ? 1 : 0, g });
+    }
+  }
+  return out;
+}
+
+function fitLogistic(samples: EdgeSample[], epochs = 60, lr = 0.15, l2 = 1e-3): number[] {
+  const n = samples[0]?.x.length || 0, w = new Array(n).fill(0);
+  const pos = samples.filter((s) => s.y).length, neg = samples.length - pos;
+  if (!pos || !neg) return w;
+  const wPos = neg / pos; // balance: one edge row vs many non-edge rows
+  for (let e = 0; e < epochs; e++) {
+    const grad = new Array(n).fill(0);
+    for (const s of samples) {
+      const err = (sigmoid(dot(w, s.x)) - s.y) * (s.y ? wPos : 1);
+      for (let i = 0; i < n; i++) grad[i] += err * s.x[i];
+    }
+    for (let i = 0; i < n; i++) w[i] -= lr * (grad[i] / samples.length + l2 * w[i]);
+  }
+  return w;
+}
+
+/** Move each box's top and bottom to the row Dicky would most likely pick (within the window). */
+function adjustEdges(r: Raster, boxes: Box[], m: EdgeModel | undefined): Box[] {
+  if (!m || m.v !== 1) return boxes;
+  return boxes.map((b) => {
+    const f = rowFeatures(r, b.x, b.x + b.w);
+    const wRows = Math.max(4, Math.round(m.win * b.w * r.W));
+    const pick = (cur: number, d: 1 | -1) => {
+      const cj = Math.round(cur * r.H);
+      let best = cj, bestP = m.minP;
+      for (let j = Math.max(1, cj - wRows); j <= Math.min(r.H - 2, cj + wRows); j++) {
+        const p = sigmoid(dot(m.w, edgeFeat(f, j, d)));
+        if (p > bestP) { bestP = p; best = j; }
+      }
+      return best / r.H;
+    };
+    let top = pick(b.y, 1), bot = pick(b.y + b.h, -1);
+    if (bot - top < 0.3 * (b.h)) { top = b.y; bot = b.y + b.h; } // never squash a box to a sliver
+    return { ...b, y: top, h: bot - top };
+  });
+}
+
+/**
+ * Train the edge model honestly: fit on the older pages, measure on the newest ones (never seen), and only
+ * switch it on when it brings the guesses closer to his cuts there. Then fit on everything.
+ */
+function trainEdges(pages: { r: Raster; base: Box[]; truth: Box[]; g: number }[]) {
+  const evalM = (set: typeof pages, m?: EdgeModel) => set.reduce((s, pg) => s + pageScore(adjustEdges(pg.r, pg.base, m), pg.truth), 0) / Math.max(1, set.length);
+  if (pages.length < 6) return { model: undefined, stats: { pages: pages.length, test: 0, before: 0, after: 0, on: false } };
+  const cut = Math.max(1, Math.floor(pages.length * 0.25));
+  const train = pages.slice(0, pages.length - cut), test = pages.slice(pages.length - cut);
+  let best: { win: number; minP: number; w: number[]; sc: number } | null = null;
+  const before = evalM(test);
+  for (const win of [0.25, 0.5]) {
+    const w = fitLogistic(train.flatMap((pg) => edgeSamples(pg.r, pg.base, pg.truth, win, pg.g)));
+    for (const minP of [0.5, 0.7, 0.85]) {
+      const sc = evalM(test, { v: 1, w, win, minP });
+      if (!best || sc > best.sc) best = { win, minP, w, sc };
+    }
+  }
+  const on = !!best && best.sc > before + 0.005;
+  const stats = { pages: pages.length, test: test.length, before, after: on ? best!.sc : before, on };
+  if (!on) return { model: undefined, stats };
+  const w = fitLogistic(pages.flatMap((pg) => edgeSamples(pg.r, pg.base, pg.truth, best!.win, pg.g)));
+  return { model: { v: 1, w, win: best!.win, minP: best!.minP } as EdgeModel, stats };
 }
 
 function trainGroup(pages: PreparedPage[]) {
@@ -581,18 +983,24 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
     if (ex.length) prepared.push({ rec: older[i], integrals: new Map(), examples: ex });
     await new Promise((r) => setTimeout(r, 0));
   }
+  prepared.forEach((pg, i) => pg.examples.forEach((e) => { e.p = i; }));
   profile.reject = buildRejectModel(prepared.flatMap((p) => p.examples));
-  if (profile.reject) {
-    let hit = 0, tot = 0, wrong = 0;
-    for (const pg of prepared) {
-      const dels = pg.examples.filter((e) => e.del);
-      if (!dels.length) continue;
-      const others = buildRejectModel(prepared.filter((q) => q !== pg).flatMap((q) => q.examples));
-      for (const e of dels) { tot++; if (others && rejects(others, e.f, e.h)) hit++; }
-    }
-    for (const pg of prepared.slice(-30)) for (const e of pg.examples) if (!e.del && rejects(profile.reject, e.f, e.h)) wrong++;
-    profile.rejectStats = { deletions: tot, learned: hit, keptWronglyDropped: wrong };
-  }
+  if (profile.reject) profile.rejectStats = tuneReject(profile.reject);
+  // how he trims and splits: start from what the cutter guessed (or the Gaya Saya guess he corrected)
+  const gp = profile.params['*'];
+  const refineSet = prepared.filter((pg) => pg.small && pg.integrals.size && pg.rec.boxes.length).slice(-80).map((pg) => ({
+    r: pg.small!, truth: pg.rec.boxes,
+    base: pg.rec.suggestion?.boxes.length ? pg.rec.suggestion.boxes : cutWithIntegral(pg.integrals.get(`${gp.bgLight}:${gp.darkGutters}`)!, gp),
+  }));
+  const tuned = tuneRefine(refineSet);
+  profile.refine = tuned.params; profile.refineStats = tuned.stats;
+  // edges: start from the refined guess, learn where he really puts top and bottom (oldest -> newest)
+  const edgeSet = refineSet.map((pg, i) => ({ r: pg.r, truth: pg.truth, base: refineBoxes(pg.r, pg.base, profile.refine), g: i }));
+  onProgress?.('Belajar tepi kotak dari potonganmu...', 0.97);
+  await new Promise((r) => setTimeout(r, 0));
+  const edges = trainEdges(edgeSet);
+  profile.edges = edges.model; profile.edgeStats = edges.stats;
+  for (const pg of prepared) delete pg.small;
   const previous = await getStyleProfile();
   const summary = await datasetSummary();
   profile.history = [...(previous?.history || []), {
@@ -608,7 +1016,9 @@ export async function suggestCutsLocal(pageUrl: string, category?: string): Prom
   const profile = await getStyleProfile();
   const params = (category && profile?.params[category]) || profile?.params['*'] || DEFAULT_PARAMS;
   const r = await rasterize(pageUrl);
-  const boxes = cutWithIntegral(inkIntegral(r, params.bgLight, params.darkGutters), params);
+  const cut = cutWithIntegral(inkIntegral(r, params.bgLight, params.darkGutters), params);
+  const small = shrinkRaster(r, 120);
+  const boxes = adjustEdges(small, refineBoxes(small, cut, profile?.refine), profile?.edges);
   return filterRejected(profile?.reject, r, boxes).map(toRect1000);
 }
 
@@ -667,3 +1077,6 @@ export async function datasetSummary() {
     accuracyHistory: (profile?.history || []).map((h) => h.suggestionAccuracy).filter((v): v is number => v != null).slice(-20),
   };
 }
+
+/** for tests only */
+export const __refineTest = { shrinkRaster, refineOne, tuneRefine, rowArt, tonesOf, trainEdges, adjustEdges, refineBoxes };

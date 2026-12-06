@@ -5,7 +5,8 @@
 //   voices                                 list VoiceStudio voices
 //   audio  <Kategori/Judul/Chapter>        make narration WAVs with VoiceStudio (cached)
 //   video  <Kategori/Judul/Chapter> [...]  make one MP4 (several chapters = merged)
-//   video  <Kategori/Judul> --from 1 --to 10   merge chapters by position
+//   video  <Kategori/Judul> --from 1 --to 10   merge chapters by position (renders again, slow)
+//   gabung <Kategori/Judul> --from 1 --to 3    join FINISHED chapter videos, no re-render (seconds)
 //   options: --out "name"  --no-subs  --no-cards  --no-motion  --portrait
 //
 // Folder layout (next to this tools folder):
@@ -22,7 +23,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const voiceStudio = require('./lib/voiceStudio.cjs');
 const { renderVideo, concatParts } = require('./lib/videoRender.cjs');
-const { composeFrame, composeSubtitle, composeTitleCard, findFont } = require('./lib/compose.cjs');
+const { composeScroll, composeFrame, composeSubtitle, composeTitleCard, findFont } = require('./lib/compose.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const DIRS = { panels: 'Panels', pages: 'Halaman', text: 'Teks', audio: 'Audio', video: 'Video' };
@@ -179,7 +180,7 @@ async function makeVideo(args, cfg) {
     .replace(/[<>:"/\\|?*]+/g, '_');
   // tidy: Video\<Kategori>\<Judul>\<Chapter>\file.mp4 (merged chapters: folder "Chapter 1-Chapter 10")
   const safe = (s) => s.replace(/[<>:"/\\|?*]+/g, '_');
-  const chapterFolder = merged ? `${first[first.length - 1]}-${last[last.length - 1]}` : first[first.length - 1];
+  const chapterFolder = merged ? `00 Gabungan ${first[first.length - 1]}-${last[last.length - 1]}` : first[first.length - 1]; // "00": merged videos sort first in Explorer
   const outDir = first.length >= 3 ? path.join(ROOT, DIRS.video, safe(first[0]), safe(first[1]), safe(chapterFolder)) : path.join(ROOT, DIRS.video);
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, `${outName}.mp4`);
@@ -198,15 +199,36 @@ async function makeVideo(args, cfg) {
         await composeTitleCard({ ffmpeg, background: items[0].image, out: card, workDir: work, width: W, height: H, title: parts3[parts3.length - 1], subtitle: parts3[parts3.length - 2] || '', font: cfg.font });
         segs.push({ framePath: card, minDuration: 2 });
       }
+      let normal = 0;
+      const jumpEvery = v.jumpEvery ?? 4;
+      // Panels drawn sideways (Dicky, 6 Des 2026): Potongan\_putar.txt lists them, one per line: "80" turns the
+      // panel a quarter turn clockwise, "80 kiri" counter-clockwise. The turned panel then slides left to right.
+      const putar = new Map();
+      try {
+        for (const line of fs.readFileSync(path.join(abs('panels', rel), '_putar.txt'), 'utf8').split(/\r?\n/)) {
+          const m = line.trim().match(/^(\S+)(?:\s+(kiri|kanan))?/i);
+          if (m) putar.set(m[1].replace(/\.[^.]+$/, ''), (m[2] || 'kanan').toLowerCase());
+        }
+      } catch {}
       for (const it of items) {
         const frame = path.join(work, `f-${parts.length}-${it.name}.png`.replace(/[^\w.\-]+/g, '_'));
-        await composeFrame({ ffmpeg, panel: it.image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
+        let image = it.image;
+        const turn = putar.get(it.name) || putar.get(String(Number(it.name)));
+        if (turn) {
+          image = frame.replace(/\.png$/, '-putar.png');
+          await new Promise((res, rej) => require('node:child_process').execFile(ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', it.image, '-vf', turn === 'kiri' ? 'transpose=2' : 'transpose=1', image], (e) => (e ? rej(e) : res())));
+        }
+        // long panel (much taller/wider than the screen): zoomed in (size adapts to the panel) and the camera slides along it, popping in with a jump
+        const scroll = v.longPanels !== false ? await composeScroll({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, speed: v.scrollSpeed || 150 }) : null;
+        if (!scroll) await composeFrame({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
+        normal = scroll ? normal : normal + 1;
+        const jump = !!scroll || (jumpEvery > 0 && normal % jumpEvery === 0); // every Nth normal panel also jumps in, then zooms and slides
         const sub = v.subtitles !== false && it.text
           ? await composeSubtitle({ ffmpeg, out: frame.replace(/\.png$/, '-sub.png'), workDir: work, width: W, height: H, subtitle: it.text, font: cfg.font })
           : null;
         const wav = path.join(abs('audio', rel), it.name + '.wav');
         const hasAudio = it.text && fs.existsSync(wav);
-        segs.push({ framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
+        segs.push({ scroll: scroll ? scroll.kind : null, motion: turn && scroll && scroll.kind === 'wide' ? 'scrollright' : undefined, scrollSeconds: scroll ? Math.min(24, scroll.dist / (v.scrollSpeed || 150) + 1.4) : 0, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
       }
       // render in parts of up to 40 panels, one chapter never shares a part with another
       for (let i = 0; i < segs.length; i += 40) {
@@ -226,6 +248,49 @@ async function makeVideo(args, cfg) {
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }
+}
+
+// ---------------------------------------------------------------- gabung video yang sudah jadi
+/**
+ * Join finished chapter videos into one file WITHOUT rendering again: ffmpeg concat with stream copy
+ * (seconds, 0 tokens). The single-chapter videos stay where they are. Falls back to re-encoding only
+ * when the streams differ.
+ *   gabung "Kategori/Judul" --from 1 --to 3      or      gabung "K/J/Chapter 1" "K/J/Chapter 2" ...
+ */
+function joinVideos(args, cfg) {
+  const { spawnSync } = require('node:child_process');
+  const rels = resolveChapters(args);
+  if (rels.length < 2) throw new Error('Sebutkan minimal 2 chapter, mis. gabung "Manhwa/Judul" --from 1 --to 3');
+  const safe = (x) => x.replace(/[<>:"/\\|?*]+/g, '_');
+  const files = [], missing = [];
+  for (const rel of rels) {
+    const parts = relParts(rel);
+    const dir = path.join(ROOT, DIRS.video, ...parts.map(safe));
+    const exact = path.join(dir, safe(parts.slice(1).join(' ')) + '.mp4');
+    const found = fs.existsSync(exact) ? exact : (list(dir, /\.mp4$/i)[0] ? path.join(dir, list(dir, /\.mp4$/i)[0]) : null);
+    if (found) files.push(found); else missing.push(rel);
+  }
+  if (missing.length) throw new Error('Video belum ada untuk: ' + missing.join(', ') + '. Buat videonya dulu (video "<chapter>").');
+  const first = relParts(rels[0]), last = relParts(rels[rels.length - 1]);
+  const name = safe(args.out || `${first[1]} ${first[first.length - 1]}-${last[last.length - 1]}`);
+  const outDir = path.join(ROOT, DIRS.video, safe(first[0]), safe(first[1]), safe(`00 Gabungan ${first[first.length - 1]}-${last[last.length - 1]}`)); // "00": sorts above the single chapters
+  fs.mkdirSync(outDir, { recursive: true });
+  const outPath = path.join(outDir, name + '.mp4');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'panelflow-gabung-'));
+  try {
+    const listFile = path.join(work, 'list.txt');
+    fs.writeFileSync(listFile, files.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'));
+    const ff = ffmpegPath(cfg);
+    const run = (extra) => spawnSync(ff, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', listFile, ...extra, '-movflags', '+faststart', outPath], { windowsHide: true });
+    let r = run(['-c', 'copy']);
+    if (r.status !== 0) {
+      console.log('Parameter video berbeda, menyambung dengan encode ulang (lebih lama) ...');
+      r = run(['-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-c:a', 'aac', '-b:a', '192k']);
+    }
+    if (r.status !== 0) throw new Error('Gagal menggabung video: ' + String(r.stderr).slice(0, 400));
+    console.log(`SELESAI: ${outPath} (dari ${files.length} video, tanpa render ulang)`);
+    return outPath;
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
 }
 
 // ---------------------------------------------------------------- lembar panel (hemat token)
@@ -279,6 +344,7 @@ async function main() {
     case 'audio': for (const r of args._) await makeAudio(r, cfg); return;
     case 'lembar': for (const r of args._) await makeSheets(r, cfg); return;
     case 'video': await makeVideo(args, cfg); return;
+    case 'gabung': joinVideos(args, cfg); return;
     default:
       console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 12).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
   }
@@ -288,4 +354,4 @@ if (require.main === module) {
   main().catch((e) => { console.error('GAGAL:', e.message); process.exit(1); });
 }
 
-module.exports = { makeSheets, chapterItems, makeAudio, makeVideo, status, wavDuration, ROOT };
+module.exports = { joinVideos, makeSheets, chapterItems, makeAudio, makeVideo, status, wavDuration, ROOT };
