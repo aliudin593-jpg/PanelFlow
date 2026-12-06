@@ -75,7 +75,8 @@ function planTimeline(segments, { transition = 0.5, speed = 1, tail = 0.4 } = {}
   for (let i = 0; i < segments.length; i++) {
     const s = segments[i];
     const speech = s.audioDuration ? s.audioDuration / speed : 0;
-    const base = speech > 0 ? speech + tail : Math.max(1, s.minDuration || 2);
+    // a long panel stays on screen long enough for a slow slide (seg.scrollSeconds), even if the narration is shorter
+    const base = Math.max(speech > 0 ? speech + tail : Math.max(1, s.minDuration || 2), s.scrollSeconds || 0);
     const tin = edge(i), tout = edge(i + 1);
     // leave room for the incoming and outgoing transition around the speech
     const length = base + tin + tout * 0.5 + 0.0001;

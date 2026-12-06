@@ -213,7 +213,7 @@ async function makeVideo(args, cfg) {
           : null;
         const wav = path.join(abs('audio', rel), it.name + '.wav');
         const hasAudio = it.text && fs.existsSync(wav);
-        segs.push({ scroll: scroll ? scroll.kind : null, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
+        segs.push({ scroll: scroll ? scroll.kind : null, scrollSeconds: scroll ? Math.min(18, scroll.dist / (v.scrollSpeed || 150) + 1.4) : 0, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration: hasAudio ? wavDuration(wav) : null, minDuration: v.minPanelSeconds || 2.5 });
       }
       // render in parts of up to 40 panels, one chapter never shares a part with another
       for (let i = 0; i < segs.length; i += 40) {

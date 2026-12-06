@@ -144,9 +144,21 @@ async function composeScroll(o) {
   const { w, h } = await imageSize(o.ffmpeg, o.panel);
   const kind = longKind(w, h);
   if (!kind) return null;
-  const [sw, sh] = kind === 'tall' ? [even(W), Math.max(even(H), even((W * h) / w))] : [Math.max(even(W), even((H * w) / h)), even(H)];
-  await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.panel), '-vf', `scale=${sw}:${sh}:flags=lanczos,setsar=1`, '-frames:v', '1', path.resolve(o.out)], o.workDir);
-  return { out: o.out, kind };
+  // not full screen: the panel is shown at about 55% of the screen width (tall) / 80% of the height (wide), on a
+  // blurred copy of itself, so the window that slides along it is close to a square and the slide is slow
+  const m = Math.round(0.08 * Math.min(W, H));
+  let CW = W, CH = H, fw, fh;
+  if (kind === 'tall') { fw = even(W * 0.55); fh = even((fw * h) / w); CH = Math.max(even(H), fh + 2 * m); }
+  else { fh = even(H * 0.8); fw = even((fh * w) / h); CW = Math.max(even(W), fw + 2 * m); }
+  const x = Math.round((CW - fw) / 2), y = Math.round((CH - fh) / 2), bd = 3;
+  const chain = [
+    `[0:v]split=2[a][b]`,
+    `[a]scale=${CW}:${CH}:force_original_aspect_ratio=increase:flags=bilinear,crop=${CW}:${CH},gblur=sigma=28,eq=brightness=-0.12:saturation=0.9,vignette=angle=PI/4[bg]`,
+    `[b]scale=${fw}:${fh}:flags=lanczos,format=rgba,pad=${fw + 2 * bd}:${fh + 2 * bd}:${bd}:${bd}:color=white@0.6[fg]`,
+    `[bg][fg]overlay=${x - bd}:${y - bd}:format=auto,setsar=1[v]`,
+  ];
+  await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.panel), '-filter_complex', chain.join(';'), '-map', '[v]', '-frames:v', '1', path.resolve(o.out)], o.workDir);
+  return { out: o.out, kind, dist: kind === 'tall' ? CH - H : CW - W };
 }
 
 /**
