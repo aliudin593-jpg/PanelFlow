@@ -88,7 +88,7 @@ He has had to repeat these corrections; never ship a cutter change that breaks o
 5. Split too-tall boxes the way he does (too-long crops look bad in the video).
 6. A horizontal black/border line inside a long snap is a scene break: split there.
 7. Drop boxes that are only SFX lettering on a plain background.
-8. (App) the cutter shows Kategori · Judul · Chapter being cut.
+8. (App) the cutter shows Chapter · Judul · Kategori being cut, opens at 30% view, and a finished cut that is not saved yet is saved automatically before another chapter opens (never lose a cut).
 9. Speed lines / streak effects above or below the art are not artwork (rows with left-right contrast but no
    up-down contrast count as art 0). A border hidden in part by a balloon still counts when it starts at a box side.
 Rules 2, 5 and 6 are preferred ON in training (`refineStats.forced`, loose balloon rule up to 4% wrong drops):

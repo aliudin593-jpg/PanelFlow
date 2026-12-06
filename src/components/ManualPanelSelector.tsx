@@ -69,7 +69,9 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   const [resizingIndex, setResizingIndex] = useState<number | null>(null);
   const [resizeHandle, setResizeHandle] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
-  const [zoom, setZoom] = useState(1);
+  // a chapter opens at 30% (Dicky's preference): the whole long strip is in view
+  const START_ZOOM = 0.3;
+  const [zoom, setZoom] = useState(START_ZOOM);
   const [fitMode, setFitMode] = useState<'screen' | 'width' | 'height'>('width');
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(strip ? { w: strip.width, h: strip.height } : null);
   const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight });
@@ -108,7 +110,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     setCurrentPageRects(existing ? existing.rects : []);
     undoStack.current = []; redoStack.current = [];
     setSelectedIndex(null);
-    setZoom(1);
+    setZoom(START_ZOOM);
     if (containerRef.current) { containerRef.current.scrollTop = 0; containerRef.current.scrollLeft = 0; }
   }, [currentPageIndex, allRects]);
 

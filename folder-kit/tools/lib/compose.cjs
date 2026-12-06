@@ -30,6 +30,22 @@ async function imageSize(ffmpeg, file) {
   return { w: +m[1], h: +m[2] };
 }
 
+/** How much fine detail a picture has: mean left-right/up-down contrast of a 64-px grey copy (0..255). */
+async function detailOf(ffmpeg, file, workDir) {
+  const out = await new Promise((resolve) => {
+    const p = spawn(ffmpeg, ['-v', 'error', '-i', file, '-vf', 'scale=64:-2,format=gray', '-f', 'rawvideo', '-frames:v', '1', '-'], { cwd: workDir, windowsHide: true });
+    const chunks = [];
+    p.stdout.on('data', (d) => chunks.push(d));
+    p.on('error', () => resolve(null));
+    p.on('close', () => resolve(Buffer.concat(chunks)));
+  });
+  if (!out || out.length < 128) return 0;
+  const W = 64, H = Math.floor(out.length / W);
+  let s = 0, n = 0;
+  for (let y = 0; y < H - 1; y++) for (let x = 0; x < W - 1; x++) { const i = y * W + x; s += Math.abs(out[i] - out[i + 1]) + Math.abs(out[i] - out[i + W]); n += 2; }
+  return n ? s / n : 0;
+}
+
 function wrap(text, maxChars) {
   const words = String(text).replace(/\s+/g, ' ').trim().split(' ');
   const lines = [];
@@ -144,12 +160,22 @@ async function composeScroll(o) {
   const { w, h } = await imageSize(o.ffmpeg, o.panel);
   const kind = longKind(w, h);
   if (!kind) return null;
-  // not full screen: the panel is shown at about 55% of the screen width (tall) / 80% of the height (wide), on a
-  // blurred copy of itself, so the window that slides along it is close to a square and the slide is slow
+  // not full screen, and not one fixed size: the share of the screen the panel takes depends on how long it is
+  // (a longer panel is shown smaller so the slide stays short and slow) and on its detail (busy art is shown
+  // bigger, so the details stay readable): 55% .. 100% of the screen width (tall), 80% .. 95% of the height (wide)
+  const detail = await detailOf(o.ffmpeg, path.resolve(o.panel), o.workDir);
+  const busy = detail > (o.detailBusy || 12) ? 1 : 0;
   const m = Math.round(0.08 * Math.min(W, H));
-  let CW = W, CH = H, fw, fh;
-  if (kind === 'tall') { fw = even(W * 0.55); fh = even((fw * h) / w); CH = Math.max(even(H), fh + 2 * m); }
-  else { fh = even(H * 0.8); fw = even((fh * w) / h); CW = Math.max(even(W), fw + 2 * m); }
+  let CW = W, CH = H, fw, fh, share;
+  if (kind === 'tall') {
+    const r = h / w;
+    share = r < 2 ? 0.8 : r < 3.2 ? 0.68 : 0.55;
+    share = Math.min(1, share + busy * 0.2);
+    fw = even(W * share); fh = even((fw * h) / w); CH = Math.max(even(H), fh + 2 * m);
+  } else {
+    share = Math.min(0.95, 0.8 + busy * 0.15);
+    fh = even(H * share); fw = even((fh * w) / h); CW = Math.max(even(W), fw + 2 * m);
+  }
   const x = Math.round((CW - fw) / 2), y = Math.round((CH - fh) / 2), bd = 3;
   const chain = [
     `[0:v]split=2[a][b]`,
@@ -158,7 +184,7 @@ async function composeScroll(o) {
     `[bg][fg]overlay=${x - bd}:${y - bd}:format=auto,setsar=1[v]`,
   ];
   await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.panel), '-filter_complex', chain.join(';'), '-map', '[v]', '-frames:v', '1', path.resolve(o.out)], o.workDir);
-  return { out: o.out, kind, dist: kind === 'tall' ? CH - H : CW - W };
+  return { out: o.out, kind, share, detail, dist: kind === 'tall' ? CH - H : CW - W };
 }
 
 /**

@@ -61,7 +61,7 @@ berhenti dan laporkan; jangan pakai suara cadangan. Jangan tanya Dicky soal suar
 tanpa opsi tambahan, dengan nilai `config.video` sekarang (1920x1080, 30 fps, High, transisi 0.5, gerakan, subtitle,
 kartu judul, minPanelSeconds 2.5, tanpa musik). Cadangannya `tools\config.standar-chapter1.json`. Jangan ubah
 `config.video` kecuali Dicky sendiri yang meminta. Naskah: `_codex.txt` judul + `NN.txt` per panel, Bahasa Indonesia saja.
-Panel panjang (tinggi ≥ 1,5× lebar, atau lebar ≥ 2,4× tinggi): diperbesar sekitar 55% lebar layar (tidak full screen), lalu kamera menyusuri panel perlahan (maks ±150 px/detik; panel tinggal lebih lama di layar kalau perlu), atas→bawah / kiri→kanan, muncul dengan "jump in". Setiap panel normal ke-4 juga jump in lalu zoom + geser. Diatur otomatis oleh tools (config.video.longPanels / jumpEvery), tidak perlu opsi.
+Panel panjang (tinggi ≥ 1,5× lebar, atau lebar ≥ 2,4× tinggi): diperbesar sesuai panjang dan detailnya (55% sampai 100% lebar layar; panel lebar diputar sedikit dan digeser kiri→kanan), lalu kamera menyusuri panel perlahan (maks ±150 px/detik; panel tinggal lebih lama di layar kalau perlu), atas→bawah / kiri→kanan, muncul dengan "jump in". Setiap panel normal ke-4 juga jump in lalu zoom + geser. Diatur otomatis oleh tools (config.video.longPanels / jumpEvery), tidak perlu opsi.
 **Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
 (tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran), tanpa beep, atau

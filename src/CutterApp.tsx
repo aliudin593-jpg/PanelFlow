@@ -50,6 +50,13 @@ export default function CutterApp() {
   // the chapter's Asli folder the pages were loaded from: saving must not copy them into it again
   const [pagesFrom, setPagesFrom] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  // closing the window with a finished but unsaved cut asks first
+  useEffect(() => {
+    if (!pending) return;
+    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [pending]);
   const [target, setTarget] = useState<{ chapterDir: string; panels: string; pages: string; existing: number } | null>(null);
   const [mode, setMode] = useState<'replace' | 'append'>('replace');
   const [summary, setSummary] = useState<Awaited<ReturnType<typeof datasetSummary>> | null>(null);
@@ -182,7 +189,17 @@ export default function CutterApp() {
     return () => window.removeEventListener('paste', onPaste);
   }, [cutting]);
 
+  // A finished cut that is not saved yet must never be lost by opening another chapter: save it first.
+  const saveBeforeLeaving = async (): Promise<boolean> => {
+    if (!pending) return true;
+    if (!target) { toast.error('Ada potongan yang belum disimpan. Pilih chapter tujuan lalu klik Simpan dulu.'); return false; }
+    toast.info(`Menyimpan potongan ${target.chapterDir.split(/[\\/]/).pop()} dulu...`);
+    await save(pending);
+    return true;
+  };
+
   const loadSavedPages = async () => {
+    if (!(await saveBeforeLeaving())) return;
     if (!desktop || !selectedChapter) { toast.info('Klik dulu chapter-nya di Library.'); return; }
     const t = await desktop.inspectFolder(selectedChapter);
     const urls = await desktop.loadPages(t.pages);
@@ -196,7 +213,8 @@ export default function CutterApp() {
   const fileRef = useRef<HTMLInputElement>(null);
   const dropRef = useRef<HTMLLabelElement>(null);
   // "+ Chapter": open the title, next chapter name is filled in, then ask for the pages
-  const addChapter = (dir: string) => {
+  const addChapter = async (dir: string) => {
+    if (!(await saveBeforeLeaving())) return;
     setSelectedChapter(null);
     setPage('lib');
     if (dir !== libDir) setLibDir(dir);
@@ -206,6 +224,7 @@ export default function CutterApp() {
   // "Potong" on a chapter card / double-click: its original pages go straight into the cutter
   const cutChapter = async (dir: string) => {
     if (!desktop) return;
+    if (!(await saveBeforeLeaving())) return;
     setBusy('Memuat halaman...');
     try {
       const t = await desktop.inspectFolder(dir);

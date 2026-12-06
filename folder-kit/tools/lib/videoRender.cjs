@@ -12,7 +12,7 @@ const MOTIONS = ['zoomin', 'panright', 'zoomout', 'panup', 'zoomin', 'panleft', 
 /** Length of the quick cut used when a panel "jumps in". */
 const JUMP_CUT = 0.12;
 /** Directions the camera slides along a long panel, taken in turn. */
-const SCROLLS = { tall: ['scrolldown', 'scrollup'], wide: ['scrollright', 'scrollleft'] };
+const SCROLLS = { tall: ['scrolldown', 'scrollup'], wide: ['scrollright'] }; // wide panels always run left -> right
 /** Directions for a normal panel that jumps in, then zooms and slides. */
 const JUMP_MOVES = ['panright', 'pandown', 'panleft', 'panup'];
 
@@ -29,7 +29,8 @@ function scrollFilter(kind, W, H, L) {
   switch (kind) {
     case 'scrolldown': return `crop=${W}:${H}:x=0:y='(ih-${H})*${e}'`;
     case 'scrollup': return `crop=${W}:${H}:x=0:y='(ih-${H})*${ie}'`;
-    case 'scrollright': return `crop=${W}:${H}:x='(iw-${W})*${e}':y=0`;
+    // wide panel: left -> right with a slight tilt that settles as the camera moves (zoomed 10% so no corner shows)
+    case 'scrollright': return `crop=${W}:${H}:x='(iw-${W})*${e}':y=0,scale=${Math.round(W * 1.1 / 2) * 2}:-2,rotate=a='-0.03+0.06*${e}':ow=iw:oh=ih:c=black,crop=${W}:${H}`;
     case 'scrollleft': return `crop=${W}:${H}:x='(iw-${W})*${ie}':y=0`;
     default: return null;
   }
