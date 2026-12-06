@@ -239,7 +239,7 @@ async function makeVideo(args, cfg) {
       for (let i = 0; i < segs.length; i += 40) {
         const part = path.join(work, `part-${String(parts.length).padStart(4, '0')}.mp4`);
         console.log(`  render bagian ${parts.length + 1} (${Math.min(40, segs.length - i)} gambar) ...`);
-        const r = await renderVideo({ ffmpegPath: ffmpeg, outPath: part, width: W, height: H, fps: v.fps || 30, quality: v.quality, transition: Math.max(0.8, v.transition ?? 0.9), motion: v.motion !== false, motionOffset: parts.length * 3, segments: segs.slice(i, i + 40) });
+        const r = await renderVideo({ ffmpegPath: ffmpeg, outPath: part, width: W, height: H, fps: v.fps || 30, quality: v.quality, preset: v.preset || 'veryfast', transition: Math.max(0.8, v.transition ?? 0.9), motion: v.motion !== false, motionOffset: parts.length * 3, segments: segs.slice(i, i + 40) });
         parts.push(part);
         total += r.duration;
       }

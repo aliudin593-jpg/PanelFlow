@@ -209,7 +209,7 @@ function buildFfmpegArgs(job) {
     '-filter_complex', filters.join(';'),
     '-map', videoOut, '-map', audioOut,
     '-t', total.toFixed(3),
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', String(crf), '-pix_fmt', 'yuv420p',
+    '-c:v', 'libx264', '-preset', job.preset || 'medium', '-crf', String(crf), '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '192k',
     '-movflags', '+faststart',
     job.outPath,
