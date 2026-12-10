@@ -85,7 +85,18 @@ tools\panelflow.cmd video "Manhwa/Judul/Chapter 1"           1 chapter
 tools\panelflow.cmd gabung "Manhwa/Judul" --from 1 --to 3   SAMBUNG video chapter yang SUDAH jadi: detik, tanpa render ulang
 tools\panelflow.cmd video "Manhwa/Judul" --from 1 --to 10    render ulang semua jadi satu (lambat; hanya bila chapternya belum punya video)
    opsi: --out "nama"  --no-subs  --no-cards  --no-motion  --portrait
+tools\panelflow.cmd check "Manhwa/Judul"                     cek SEMUA chapter di bawahnya, 0 token (lihat di bawah)
 ```
+
+**Pengecekan video (`check`), 0 token.** Setelah sekumpulan video dirender, JANGAN memeriksa satu-satu dengan membaca
+gambar/frame atau mendengarkan suara: itu memakan token dan tidak perlu. Jalankan `tools\panelflow.cmd check
+"Manhwa/Judul"` (atau tanpa argumen untuk semuanya, atau sampai `.../Chapter N` untuk satu chapter saja). Skrip ini
+mengecek murni dari ukuran file, tanpa Claude membuka apa pun: jumlah naskah `.txt` = jumlah panel, setiap panel
+berteks punya file `.wav` dan tidak kosong, hanya ada 1 file video per folder chapter, dan durasi video masuk akal
+dibanding total durasi suaranya (menangkap suara yang hilang/terpotong atau jeda kosong tak sengaja). Chapter yang
+`OK` tidak perlu dilihat lagi. Chapter yang `XX` baru dilihat manual (baca naskah dan panel yang disebut, bukan
+semuanya) untuk tahu penyebabnya, lalu diperbaiki dan dirender ulang. Exit code bukan 0 kalau ada yang bermasalah,
+jadi bisa dipanggil otomatis setelah render tanpa menunggu laporan Claude.
 Skrip membuka VoiceStudio sendiri bila belum jalan, membuat audio yang belum ada (cache), lalu merender:
 latar blur dari gambar itu sendiri + warna sinematik + vignette, panel di tengah dengan bayangan dan bingkai,
 gerakan zoom/geser bergantian, transisi bervariasi, kartu judul tiap chapter saat digabung, musik dari `Musik\`.

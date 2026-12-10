@@ -8,6 +8,8 @@
 //   video  <Kategori/Judul> --from 1 --to 10   merge chapters by position (renders again, slow)
 //   gabung <Kategori/Judul> --from 1 --to 3    join FINISHED chapter videos, no re-render (seconds)
 //   lembar <Kategori/Judul/Chapter> [--balon]   contact sheets for the narration; --balon = only the page parts OUTSIDE his cuts (dialogue he left out)
+//   check  [Kategori/Judul[/Chapter]]       0-token check: narration count == panel count, no missing/empty audio,
+//                                            video length matches its audio (no cut-off voice / no silent gaps)
 //   options: --out "name"  --no-subs  --no-cards  --no-motion  --portrait
 //
 // Folder layout (next to this tools folder):
@@ -408,6 +410,68 @@ async function makeBalloonSheets(rel, cfg) {
   return sheets.map((f) => path.join(out, f));
 }
 
+// ---------------------------------------------------------------- check (0 token: no image/audio content is read by Claude)
+/** Duration in seconds of a video/audio file, parsed from ffmpeg's own banner (no ffprobe binary is shipped). */
+function mediaDuration(ff, file) {
+  const { spawnSync } = require('node:child_process');
+  const r = spawnSync(ff, ['-hide_banner', '-i', file], { windowsHide: true });
+  const out = String(r.stderr || '');
+  const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(out);
+  return m ? (+m[1]) * 3600 + (+m[2]) * 60 + parseFloat(m[3]) : null;
+}
+
+/**
+ * Checks one chapter without spending any tokens: narration count == panel count, every panel that has narration
+ * has a non-empty audio file, and the finished video's length roughly matches the audio it should contain.
+ * Returns { rel, ok, problems: string[] }.
+ */
+function checkChapter(rel, cfg) {
+  const problems = [];
+  const items = chapterItems(rel);
+  const parts = relParts(rel), chapterName = parts[parts.length - 1], titleDirAbs = path.dirname(abs('text', rel));
+  const withText = items.filter((it) => it.text);
+  if (!items.length) problems.push('tidak ada panel');
+  if (withText.length < items.length) problems.push(`${items.length - withText.length} dari ${items.length} panel belum ada naskah (${items.filter((it) => !it.text).map((it) => it.name).join(', ')})`);
+  const audioDir = abs('audio', rel);
+  let audioTotal = 0, audioMissing = [], audioEmpty = [];
+  for (const it of withText) {
+    const wav = path.join(audioDir, it.name + '.wav');
+    if (!fs.existsSync(wav)) { audioMissing.push(it.name); continue; }
+    const d = wavDuration(wav);
+    if (!d || d < 0.25) audioEmpty.push(it.name); else audioTotal += d;
+  }
+  if (audioMissing.length) problems.push(`${audioMissing.length} suara belum dibuat (${audioMissing.join(', ')})`);
+  if (audioEmpty.length) problems.push(`${audioEmpty.length} suara kosong/gagal (${audioEmpty.join(', ')})`);
+  const videoDir = abs('video', rel);
+  const mp4 = list(videoDir, /\.mp4$/i);
+  if (!mp4.length) problems.push('belum ada video');
+  else if (mp4.length > 1) problems.push(`${mp4.length} file video di satu folder chapter (seharusnya 1): ${mp4.join(', ')}`);
+  else if (audioTotal > 0) {
+    const vd = mediaDuration(ffmpegPath(cfg), path.join(videoDir, mp4[0]));
+    // transitions/title cards add a little on top of the raw narration total; 25% + 20s is a generous margin
+    if (vd == null) problems.push('durasi video tidak terbaca');
+    else if (vd < audioTotal - 2) problems.push(`video (${vd.toFixed(0)}d) lebih pendek dari total suara (${audioTotal.toFixed(0)}d): kemungkinan ada suara yang terpotong/jeda hilang`);
+    else if (vd > audioTotal * 1.6 + 25) problems.push(`video (${vd.toFixed(0)}d) jauh lebih panjang dari total suara (${audioTotal.toFixed(0)}d): kemungkinan ada jeda kosong`);
+  }
+  return { rel, chapterName, ok: !problems.length, problems };
+}
+
+/** Walks every chapter under a title (or the whole Panels tree) and checks each one. Prints a short report. */
+function check(rel, cfg) {
+  const results = [];
+  const start = rel ? chapterRoot(rel) : path.join(ROOT, DIRS.panels);
+  const walk = (dir, parts) => {
+    const isChapter = fs.existsSync(path.join(dir, POT));
+    if (isChapter) { results.push(checkChapter(parts.join('/'), cfg)); return; }
+    for (const s of subdirs(dir)) walk(path.join(dir, s), [...parts, s]);
+  };
+  walk(start, rel ? relParts(rel) : []);
+  const bad = results.filter((r) => !r.ok);
+  for (const r of results) console.log(`${r.ok ? 'OK ' : 'XX '} ${r.rel}${r.ok ? '' : '  -> ' + r.problems.join('; ')}`);
+  console.log(`\n${results.length} chapter dicek, ${bad.length} bermasalah.`);
+  return results;
+}
+
 // ---------------------------------------------------------------- main
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
@@ -426,6 +490,7 @@ async function main() {
     case 'lembar': for (const r of args._) await (args.balon ? makeBalloonSheets(r, cfg) : makeSheets(r, cfg)); return;
     case 'video': await makeVideo(args, cfg); return;
     case 'gabung': joinVideos(args, cfg); return;
+    case 'check': { const r = check(args._[0], cfg); if (r.some((x) => !x.ok)) process.exitCode = 1; return; }
     default:
       console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 12).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
   }
@@ -435,4 +500,4 @@ if (require.main === module) {
   main().catch((e) => { console.error('GAGAL:', e.message); process.exit(1); });
 }
 
-module.exports = { joinVideos, makeSheets, chapterItems, makeAudio, makeVideo, status, wavDuration, ROOT };
+module.exports = { joinVideos, makeSheets, chapterItems, makeAudio, makeVideo, status, wavDuration, check, checkChapter, ROOT };
