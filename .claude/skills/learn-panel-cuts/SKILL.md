@@ -91,14 +91,29 @@ He has had to repeat these corrections; never ship a cutter change that breaks o
 8. (App) the cutter shows Chapter · Judul · Kategori being cut, opens at 30% view, and a finished cut that is not saved yet is saved automatically before another chapter opens (never lose a cut).
 9. Speed lines / streak effects above or below the art are not artwork (rows with left-right contrast but no
    up-down contrast count as art 0). A border hidden in part by a balloon still counts when it starts at a box side.
+10. **Never take the scanlation site's card**: the cover/credit card (title cover + AsuraScans.com + chapter number +
+    TL/PR/RD/TS + Discord, 3:2 picture, first page since Ch57) and the "Read at AsuraScans.com" end card.
+    `isSiteCard` + `ADS` in `cutModels.ts`; works without training. New design of card = add its thumbnail to `ADS`
+    (`tools/cut-replay/mkmodels.py`).
+11. **Split a tall strip by the picture, never 50:50 and never through a character's head.** `splitByPicture` takes the
+    row most like the borders he draws himself (`SEAM`, fitted on his cuts); no good row = leave it whole.
+12. **Never lose a whole panel.** A learned rule may only drop a box when `keepChance` (`GUARD`) says it does not look
+    like a picture he keeps. Dark, pale and low-contrast panels were being dropped by `minTones`, the line rule and the
+    reject model. An extra box costs him one click; a missing panel he has to notice first.
+13. **The "ASURASCANS.COM" tag stamped on panels must not be in a cut** (11 Dec 2026). Same design at many sizes (25-42% of
+    the width), left side, near the top or bottom edge. `findSiteMarks` (grey templates `MARKS`, one per design, all sizes, also tilted) and
+    `trimSiteMarks`, the last step of `suggestCutsLocal`: the box ends just before the tag, or becomes two boxes when that
+    would cost over a quarter of the picture. A new tag design = one more entry in `MARKS` in `cutModels.ts` (`tools/cut-replay/mark.ts.txt`).
+    Check with `tools/cut-replay/marks.mts` (must find nothing before Ch57) and `trim.mts` (must leave 0 tags).
 Rules 2, 5 and 6 are preferred ON in training (`refineStats.forced`, loose balloon rule up to 4% wrong drops):
 his older cuts predate some rules, so a learned 0 is only kept when the rule clearly hurts fit (> 1 point).
 Verify with a synthetic page that has each case (see `__refineTest` in cutLearning.ts) and, after install,
 report `refine`, `refineStats` and `rejectStats` from his real profile honestly.
-- Patterns Dicky always deletes (Dec 2026, Barbarian Chapter 4): the title logo on the first page,
-  a box around only a speech balloon (he never keeps a balloon alone), narrow side strips on a mostly
-  blank page, scanlator credit banners at the end. Never "fix" these by hand-coded rules; make sure
-  the reject model learns them from his deletions.
+- Patterns Dicky always deletes: the title logo on the first page, a lone speech balloon, narrow side strips on a
+  mostly blank page. The reject model learns these. **Site cards are different**: see rule 10, they are dropped by a
+  shipped rule. (This file used to say "never hand-code it, let the model learn". That is exactly why the cover came
+  back at Chapter 57: the site changed its card, the model only learns when he presses Belajar, and two chapters where
+  the card was saved by accident vetoed the lesson.)
 - Numbers shown to Dicky must be honest: after a corrected save the app shows how much of the guess he
   kept (`correctionReport`, pooled over all boxes of the chapter) and how the new guess does on the same
   pages. `Saran tepat` is pooled over boxes too, so a few deleted boxes in a long chapter are visible.
@@ -148,8 +163,21 @@ work on a copy; never edit `cuts.jsonl` in place.
    trained ONNX model could later replace the XY-cut step in
    `suggestCutsLocal`.
 
+7. **Replay before shipping** (`tools/cut-replay/README.md`): every cutter change is replayed on all his saved pages,
+   with the models fitted WITHOUT the chapter under test, for his current profile AND for the profile that a press on
+   Belajar would give. Report score, missed panels, wrong seams. Never ship when missed panels or wrong seams go up.
+
 ## Report back
 
 Tell Dicky, in Indonesian and in plain words: how many pages were used, the
 score before and after (as %), the 2-3 style patterns you found, and what you
 changed. Open a pull request for code changes.
+
+## Dicky's corrections, 2026-12-06 (before/after screenshots)
+1. Never add blank (white/black gap) space to a box; trim to the art.
+2. Do not include far-away speed lines/streaks that are not near the character.
+3. Focus on the art only: stay inside the frame and never take a balloon from the neighbouring panel.
+4. Boxes 3-4x the length of a normal snap are wrong: split them (long strips with several scenes).
+5. Trim excess top and bottom when a box is too long.
+6. Two different scenes in one box (colour/background change) must be split in two.
+Use these as regression cases when tuning refine/edge rules.

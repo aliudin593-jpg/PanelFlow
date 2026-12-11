@@ -1,0 +1,4 @@
+import { raster, loadPages } from './run.mts'; import * as CL from './cl.ts'; const H = CL.__h as any;
+let t = 0, n = 0, neg: any[] = []; const by: any = {};
+for (const rec of loadPages().filter((r: any) => r.titleName.startsWith('Barb'))) { const c = +rec.chapterName.match(/\d+/)[0];  const r = raster(rec); if (H.isSiteCard(r, { x: 0, y: 0, w: 1, h: 1 })) continue; const t0 = performance.now(); const m = H.findSiteMarks(r); t += performance.now() - t0; n++; for (const q of m) (c < 57 ? neg : (by[c] ??= [])).push(`${c}p${rec.pageIndex}@${(q.y * rec.pageHeight * 900 / rec.pageWidth).toFixed(0)} w${(q.w * 900).toFixed(0)} ${q.s.toFixed(2)}`); }
+console.log('ms per halaman', (t / n).toFixed(0), 'halaman', n); console.log('Ch<57 (seharusnya kosong):', neg.join(', ')); for (const c in by) console.log(c, by[c].length, by[c].join(' | '));

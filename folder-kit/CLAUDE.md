@@ -20,7 +20,7 @@ tools\                                                  skrip + config.json (sua
 _belajar-potong\                                        data belajar gaya potong (dipakai aplikasi)
 ```
 
-Aturan potong Dicky (Gaya Saya harus mengikuti semuanya, jangan sampai dia mengulang revisi): ambil gambarnya saja, bukan balon chat; balon chat sendirian tidak diambil; kotak berhenti di garis bingkai di semua sisi (balon yang tembus bingkai tidak ikut); lewati ruang kosong dan latar polos; panel terlalu panjang dibagi; garis hitam/garis bingkai melintang di tengah potongan panjang = ganti adegan, dipisah; teks efek suara saja (mis. "WHUSH") tidak diambil. Detailnya di skill learn-panel-cuts.
+Aturan potong Dicky (Gaya Saya harus mengikuti semuanya, jangan sampai dia mengulang revisi): ambil gambarnya saja, bukan balon chat; balon chat sendirian tidak diambil; kotak berhenti di garis bingkai di semua sisi (balon yang tembus bingkai tidak ikut); lewati ruang kosong dan latar polos; panel terlalu panjang dibagi; garis hitam/garis bingkai melintang di tengah potongan panjang = ganti adegan, dipisah; teks efek suara saja (mis. "WHUSH") tidak diambil. Cover/kartu kredit situs (AsuraScans, nomor chapter, TL/PR/RD/TS, Discord) dan kartu "Read at AsuraScans" TIDAK PERNAH diambil; tanda kecil "ASURASCANS.COM" yang menempel di tepi panel juga tidak ikut (kotak berhenti tepat sebelum tanda itu); strip panjang dibagi sesuai gambar (di pergantian adegan), jangan 50:50 dan jangan memotong kepala tokoh, kalau tidak ada tempat yang pas biarkan utuh; panel bergambar tidak boleh terlewat (termasuk yang gelap/pucat). Detailnya di skill learn-panel-cuts.
 
 ## "buat naskah <Kategori>/<Judul>/<Chapter>"
 **Bahasa:** semua naskah dan suara HANYA Bahasa Indonesia, apa pun bahasa komiknya.
@@ -30,6 +30,9 @@ Aturan potong Dicky (Gaya Saya harus mengikuti semuanya, jangan sampai dia mengu
    bernomor (8 panel per lembar, ~2,6 ribu token per lembar). Baca lembar-lembar itu sekali, berurutan.
    JANGAN membuka panel satu per satu dan jangan membaca semua halaman `Asli\` (strip panjang = paling boros).
    Buka satu halaman `Asli\` (atau satu panel) hanya kalau sebuah balon terpotong/tidak terbaca di lembar.
+   Dicky sengaja tidak memotong balon chat yang menembus bingkai, jadi sebagian dialog tidak ada di lembar. Jalankan juga
+   `tools\panelflow.cmd lembar "<Kategori>/<Judul>/<Chapter>" --balon`: lembar berisi hanya bagian halaman asli DI LUAR
+   kotak potongannya (balon yang ditinggalkan), murah dan terbaca. Pakai ini untuk dialognya, jangan menebak.
 3. Tulis satu file `Teks\...\<Chapter>\<nama panel>.txt` per panel (mis. panel `07.png` -> `07.txt`):
    narasi Bahasa Indonesia untuk voice-over, 1-3 kalimat, menceritakan aksi dan isi percakapan (bukan menyalin
    teks komik kata per kata). Cerita nyambung antar panel. Dialog yang terpotong dari panel dimasukkan ke panel
@@ -61,7 +64,10 @@ berhenti dan laporkan; jangan pakai suara cadangan. Jangan tanya Dicky soal suar
 tanpa opsi tambahan, dengan nilai `config.video` sekarang (1920x1080, 30 fps, High, transisi 0.5, gerakan, subtitle,
 kartu judul, minPanelSeconds 2.5, tanpa musik). Cadangannya `tools\config.standar-chapter1.json`. Jangan ubah
 `config.video` kecuali Dicky sendiri yang meminta. Naskah: `_codex.txt` judul + `NN.txt` per panel, Bahasa Indonesia saja.
-Panel panjang (tinggi ≥ 1,5× lebar, atau lebar ≥ 2,4× tinggi): diperbesar sesuai panjang dan detailnya (45% sampai 100% layar, bukan selalu full screen), lalu kamera menyusuri panel perlahan (maks ±150 px/detik; panel tinggal lebih lama di layar kalau perlu), atas→bawah / kiri→kanan, muncul dengan "jump in". Setiap panel normal ke-4 juga jump in lalu zoom + geser. Otomatis (config.video.longPanels / jumpEvery / scrollSpeed), tanpa opsi.
+Panel panjang (tinggi ≥ 1,5× lebar, atau lebar ≥ 2,4× tinggi): diperbesar sesuai panjang dan detailnya (45% sampai 100% layar, bukan selalu full screen), lalu kamera menyusuri panel perlahan (maks ±150 px/detik). Setiap adegan PERSIS sepanjang suaranya (tidak ada jeda tanpa suara); kalau geseran terlalu jauh untuk durasi itu, panel dikecilkan (zoom out), bukan ditahan lebih lama, atas→bawah / kiri→kanan, muncul dengan "jump in". Setiap panel normal ke-4 juga jump in lalu zoom + geser. Otomatis (config.video.longPanels / jumpEvery / scrollSpeed), tanpa opsi.
+**Gambar bersebelahan** (Dicky, 11 Des 2026): sesekali dua panel berurutan tampil bersamaan, masing-masing memenuhi setengah layar,
+dan kedua narasinya diputar berurutan. Otomatis dan jarang, sekitar 2-7 kali per chapter, hanya untuk panel yang bentuknya cocok
+(tanpa opsi; `--sebelah 0` mematikan, `--sebelah 5` lebih sering). Pasangan tertentu bisa ditulis di Potongan\_sebelah.txt ("07 08").
 Panel yang gambarnya miring/menyamping: tulis nomornya di Potongan\_putar.txt ("80" = putar searah jarum jam, "80 kiri" = berlawanan); panel diputar lalu digeser kiri ke kanan.
 **Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
@@ -77,11 +83,23 @@ Jalankan dari folder ini (Remote Control):
 ```
 tools\panelflow.cmd status                                   cek panel/teks/audio tiap chapter
 tools\panelflow.cmd lembar "Manhwa/Judul/Chapter 1"          lembar panel bernomor untuk menulis naskah
+tools\panelflow.cmd lembar "Manhwa/Judul/Chapter 1" --balon   hanya bagian di luar kotak potongan (dialog yang tertinggal)
 tools\panelflow.cmd video "Manhwa/Judul/Chapter 1"           1 chapter
 tools\panelflow.cmd gabung "Manhwa/Judul" --from 1 --to 3   SAMBUNG video chapter yang SUDAH jadi: detik, tanpa render ulang
 tools\panelflow.cmd video "Manhwa/Judul" --from 1 --to 10    render ulang semua jadi satu (lambat; hanya bila chapternya belum punya video)
    opsi: --out "nama"  --no-subs  --no-cards  --no-motion  --portrait
+tools\panelflow.cmd check "Manhwa/Judul"                     cek SEMUA chapter di bawahnya, 0 token (lihat di bawah)
 ```
+
+**Pengecekan video (`check`), 0 token.** Setelah sekumpulan video dirender, JANGAN memeriksa satu-satu dengan membaca
+gambar/frame atau mendengarkan suara: itu memakan token dan tidak perlu. Jalankan `tools\panelflow.cmd check
+"Manhwa/Judul"` (atau tanpa argumen untuk semuanya, atau sampai `.../Chapter N` untuk satu chapter saja). Skrip ini
+mengecek murni dari ukuran file, tanpa Claude membuka apa pun: jumlah naskah `.txt` = jumlah panel, setiap panel
+berteks punya file `.wav` dan tidak kosong, hanya ada 1 file video per folder chapter, dan durasi video masuk akal
+dibanding total durasi suaranya (menangkap suara yang hilang/terpotong atau jeda kosong tak sengaja). Chapter yang
+`OK` tidak perlu dilihat lagi. Chapter yang `XX` baru dilihat manual (baca naskah dan panel yang disebut, bukan
+semuanya) untuk tahu penyebabnya, lalu diperbaiki dan dirender ulang. Exit code bukan 0 kalau ada yang bermasalah,
+jadi bisa dipanggil otomatis setelah render tanpa menunggu laporan Claude.
 Skrip membuka VoiceStudio sendiri bila belum jalan, membuat audio yang belum ada (cache), lalu merender:
 latar blur dari gambar itu sendiri + warna sinematik + vignette, panel di tengah dengan bayangan dan bingkai,
 gerakan zoom/geser bergantian, transisi bervariasi, kartu judul tiap chapter saat digabung, musik dari `Musik\`.
