@@ -101,9 +101,9 @@ He has had to repeat these corrections; never ship a cutter change that breaks o
     like a picture he keeps. Dark, pale and low-contrast panels were being dropped by `minTones`, the line rule and the
     reject model. An extra box costs him one click; a missing panel he has to notice first.
 13. **The "ASURASCANS.COM" tag stamped on panels must not be in a cut** (11 Dec 2026). Same design at many sizes (25-42% of
-    the width), left side, near the top or bottom edge. `findSiteMarks` (grey template `MARK`, all sizes) and
+    the width), left side, near the top or bottom edge. `findSiteMarks` (grey templates `MARKS`, one per design, all sizes, also tilted) and
     `trimSiteMarks`, the last step of `suggestCutsLocal`: the box ends just before the tag, or becomes two boxes when that
-    would cost over a quarter of the picture. A new tag design = new `MARK` in `cutModels.ts` (`tools/cut-replay/mark.ts.txt`).
+    would cost over a quarter of the picture. A new tag design = one more entry in `MARKS` in `cutModels.ts` (`tools/cut-replay/mark.ts.txt`).
     Check with `tools/cut-replay/marks.mts` (must find nothing before Ch57) and `trim.mts` (must leave 0 tags).
 Rules 2, 5 and 6 are preferred ON in training (`refineStats.forced`, loose balloon rule up to 4% wrong drops):
 his older cuts predate some rules, so a learned 0 is only kept when the rule clearly hurts fit (> 1 point).

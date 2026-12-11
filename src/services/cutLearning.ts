@@ -16,7 +16,7 @@
 // uses 0..1000; helpers below convert.
 import { openDB, type IDBPDatabase } from 'idb';
 import { desktop } from './desktop';
-import { GUARD, SEAM, ADS, AD_W, AD_H, MARK, MARK_W, MARK_H } from './cutModels';
+import { GUARD, SEAM, ADS, AD_W, AD_H, MARKS, MARK_W, MARK_H } from './cutModels';
 
 export interface Box { x: number; y: number; w: number; h: number; order: number }
 export interface Rect1000 { x: number; y: number; width: number; height: number; id?: string }
@@ -632,46 +632,56 @@ function isSiteCard(r: Raster, b: Box): boolean {
   return ADS.some((ad) => adLikeness(t, ad) >= 0.8);
 }
 
-/** The tag at width w, box-averaged from the stored one, zero mean. */
-const markSizes: { w: number; h: number; t: Float32Array; norm: number }[] = [];
-function markAt(w: number) {
-  let m = markSizes.find((q) => q.w === w);
-  if (m) return m;
-  const h = Math.max(4, Math.round((w * MARK_H) / MARK_W)), t = new Float32Array(w * h);
+/** One look of the tag (design, and tilt when it is stamped on a slanted panel) at width w, zero mean. */
+const markSizes = new Map<string, { w: number; h: number; t: Float32Array }>();
+const MARK_LOOKS = MARKS.flatMap((_, d) => [0, -0.1, 0.1].map((tilt) => ({ d, tilt })));
+function markAt(w: number, look: { d: number; tilt: number }) {
+  const key = `${w}:${look.d}:${look.tilt}`, old = markSizes.get(key);
+  if (old) return old;
+  const src = MARKS[look.d], k = MARK_W / w, rise = Math.abs(look.tilt) * w, flat = Math.max(4, Math.round(MARK_H / k)), h = Math.round(flat + rise), t = new Float32Array(w * h), on = new Uint8Array(w * h);
+  let mean = 0, c = 0;
   for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
-    const xa = Math.floor((i * MARK_W) / w), xz = Math.max(xa + 1, Math.floor(((i + 1) * MARK_W) / w)), ya = Math.floor((j * MARK_H) / h), yz = Math.max(ya + 1, Math.floor(((j + 1) * MARK_H) / h));
+    const y0 = j - (look.tilt < 0 ? rise + look.tilt * i : look.tilt * i);
+    if (y0 < 0 || y0 >= flat) continue;
+    const xa = Math.floor(i * k), xz = Math.max(xa + 1, Math.floor((i + 1) * k)), ya = Math.floor(y0 * k), yz = Math.max(ya + 1, Math.floor((y0 + 1) * k));
     let s = 0, n = 0;
-    for (let y = ya; y < Math.min(MARK_H, yz); y++) for (let x = xa; x < Math.min(MARK_W, xz); x++) { s += MARK[y * MARK_W + x]; n++; }
-    t[j * w + i] = s / n;
+    for (let y = ya; y < Math.min(MARK_H, yz); y++) for (let x = xa; x < Math.min(MARK_W, xz); x++) { s += src[y * MARK_W + x]; n++; }
+    if (n) { t[j * w + i] = s / n; on[j * w + i] = 1; mean += s / n; c++; }
   }
-  let mean = 0, q = 0; for (const v of t) mean += v / t.length;
-  for (let i = 0; i < t.length; i++) { t[i] -= mean; q += t[i] * t[i]; }
-  m = { w, h, t, norm: Math.sqrt(q) }; markSizes.push(m);
+  mean /= c || 1;
+  for (let i = 0; i < t.length; i++) t[i] = on[i] ? t[i] - mean : 0;
+  const m = { w, h, t }; markSizes.set(key, m);
   return m;
 }
-/** Find the site's tag on a page, at any of its sizes: rows top..bottom (0..1) and its likeness. */
+/** Likeness of the tag at one place; every `sx`-th column is enough for the rough pass. */
+function markScore(lum: Uint8Array, W: number, m: { w: number; h: number; t: Float32Array }, x: number, y: number, sx: number): number {
+  let n = 0, s = 0, ss = 0, c = 0, tt = 0, tm = 0;
+  for (let j = 0; j < m.h; j++) { const row = (y + j) * W + x, q = j * m.w; for (let i = 0; i < m.w; i += sx) { const v = lum[row + i], t = m.t[q + i]; n++; s += v; ss += v * v; c += v * t; tt += t * t; tm += t; } }
+  return (c - (s * tm) / n) / Math.sqrt(Math.max(1, ss - (s * s) / n) * Math.max(1, tt - (tm * tm) / n));
+}
+/** Find the site's tag on a page, in any of its looks and sizes: rows top..bottom (0..1) and its likeness. */
 function findSiteMarks(r: Raster): { y: number; h: number; x: number; w: number; s: number }[] {
   const W = r.W, H = r.H, hits: { y: number; h: number; x: number; w: number; s: number }[] = [];
-  const score = (m: ReturnType<typeof markAt>, x: number, y: number, step: number) => {
-    let n = 0, s = 0, ss = 0, c = 0, tt = 0, tm = 0;
-    for (let j = 0; j < m.h; j += step > 1 ? 2 : 1) for (let i = 0; i < m.w; i += step) { const v = r.lum[(y + j) * W + x + i], t = m.t[j * m.w + i]; n++; s += v; ss += v * v; c += v * t; tt += t * t; tm += t; }
-    const d = Math.sqrt(Math.max(1, ss - (s * s) / n) * Math.max(1, tt - (tm * tm) / n));
-    return (c - (s * tm) / n) / d;
-  };
-  // the tag is coloured, whatever it is stamped on: rows without colour on the left are skipped (keeps it fast)
-  const seen = new Float32Array(H + 1);
-  for (let y = 0; y < H; y++) { let c = 0; const x1 = Math.round(W * 0.28); for (let x = 2; x < x1; x++) if (r.sat[y * W + x] > 40) c++; seen[y + 1] = seen[y] + c / (x1 - 2); }
-  // rough pass at every size, then the exact size and place around each promising spot
-  for (let f = 0.225; f <= 0.43; f *= 1.07) {
-    const m = markAt(Math.round(W * f)), maxX = Math.round(W * 0.22);
-    for (let y = 0; y + m.h < H; y++) {
-      if ((seen[y + m.h] - seen[y]) / m.h < 0.35) continue;
-      for (let x = 0; x <= maxX && x + m.w <= W; x += 2) {
-        if (score(m, x, y, 5) < 0.33) continue;
-        if (score(m, x, y, 1) < MODELS.markAt - 0.16) continue;
-        for (let dw = -4; dw <= 4; dw += 2) { const q = markAt(m.w + dw); for (const dy of [-1, 0, 1]) for (const dx of [-1, 0, 1]) {
-          if (x + dx < 0 || y + dy < 0 || x + dx + q.w > W || y + dy + q.h > H) continue;
-          const s = score(q, x + dx, y + dy, 1); if (s >= MODELS.markAt) hits.push({ y: (y + dy) / H, h: q.h / H, x: (x + dx) / W, w: q.w / W, s });
+  if (W < 200) return hits;
+  // rough pass at half size. The tag is coloured whatever it is stamped on: rows without colour on the left are skipped
+  const W2 = W >> 1, H2 = H >> 1, half = new Uint8Array(W2 * H2), seen = new Float32Array(H2 + 1), side = Math.round(W2 * 0.28);
+  for (let y = 0; y < H2; y++) {
+    let c = 0;
+    for (let x = 0; x < W2; x++) { const p = 2 * y * W + 2 * x; half[y * W2 + x] = (r.lum[p] + r.lum[p + 1] + r.lum[p + W] + r.lum[p + W + 1]) >> 2; if (x < side && r.sat[p] > 40) c++; }
+    seen[y + 1] = seen[y] + c / side;
+  }
+  for (const look of MARK_LOOKS) for (let f = 0.225; f <= 0.43; f *= 1.07) {
+    const m = markAt(Math.round(W2 * f), look), maxX = Math.round(W2 * 0.22);
+    for (let y = 0; y + m.h < H2; y++) {
+      if ((seen[y + m.h] - seen[y]) / m.h < (look.tilt ? 0.25 : 0.35)) continue;
+      for (let x = 0; x <= maxX && x + m.w <= W2; x += 2) {
+        if (markScore(half, W2, m, x, y, 3) < 0.36) continue;
+        if (markScore(half, W2, m, x, y, 1) < 0.42) continue;
+        // the exact size and place around a promising spot
+        for (let dw = -4; dw <= 4; dw += 2) { const q = markAt(2 * m.w + dw, look); for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          const X = 2 * x + dx, Y = 2 * y + dy;
+          if (q.w < 0.225 * W || X < 0 || Y < 0 || X + q.w > W || Y + q.h > H) continue;
+          const s = markScore(r.lum, W, q, X, Y, 1); if (s >= MODELS.markAt) hits.push({ y: Y / H, h: q.h / H, x: X / W, w: q.w / W, s });
         } }
       }
     }
@@ -732,7 +742,7 @@ function keepChance(r: Raster, b: Box): number {
   return 1 / (1 + Math.exp(-s));
 }
 /** swappable so the replay test can use models fitted without the page under test */
-const MODELS = { guard: GUARD, seam: SEAM, markAt: 0.56, keepAt: 0.4, seamAt: 0.5, seamEase: 0.4, looksKept: (r: Raster, b: Box, _rule: string) => keepChance(r, b) > MODELS.keepAt };
+const MODELS = { guard: GUARD, seam: SEAM, markAt: 0.54, keepAt: 0.4, seamAt: 0.5, seamEase: 0.4, looksKept: (r: Raster, b: Box, _rule: string) => keepChance(r, b) > MODELS.keepAt };
 
 const seamFeature = (r: Raster, b: Box, y0: number, n: number): number[][] => {
   const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
