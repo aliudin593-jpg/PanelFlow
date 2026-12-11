@@ -16,7 +16,7 @@
 // uses 0..1000; helpers below convert.
 import { openDB, type IDBPDatabase } from 'idb';
 import { desktop } from './desktop';
-import { GUARD, SEAM, ADS, AD_W, AD_H } from './cutModels';
+import { GUARD, SEAM, ADS, AD_W, AD_H, MARK, MARK_W, MARK_H } from './cutModels';
 
 export interface Box { x: number; y: number; w: number; h: number; order: number }
 export interface Rect1000 { x: number; y: number; width: number; height: number; id?: string }
@@ -632,6 +632,77 @@ function isSiteCard(r: Raster, b: Box): boolean {
   return ADS.some((ad) => adLikeness(t, ad) >= 0.8);
 }
 
+/** The tag at width w, box-averaged from the stored one, zero mean. */
+const markSizes: { w: number; h: number; t: Float32Array; norm: number }[] = [];
+function markAt(w: number) {
+  let m = markSizes.find((q) => q.w === w);
+  if (m) return m;
+  const h = Math.max(4, Math.round((w * MARK_H) / MARK_W)), t = new Float32Array(w * h);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const xa = Math.floor((i * MARK_W) / w), xz = Math.max(xa + 1, Math.floor(((i + 1) * MARK_W) / w)), ya = Math.floor((j * MARK_H) / h), yz = Math.max(ya + 1, Math.floor(((j + 1) * MARK_H) / h));
+    let s = 0, n = 0;
+    for (let y = ya; y < Math.min(MARK_H, yz); y++) for (let x = xa; x < Math.min(MARK_W, xz); x++) { s += MARK[y * MARK_W + x]; n++; }
+    t[j * w + i] = s / n;
+  }
+  let mean = 0, q = 0; for (const v of t) mean += v / t.length;
+  for (let i = 0; i < t.length; i++) { t[i] -= mean; q += t[i] * t[i]; }
+  m = { w, h, t, norm: Math.sqrt(q) }; markSizes.push(m);
+  return m;
+}
+/** Find the site's tag on a page, at any of its sizes: rows top..bottom (0..1) and its likeness. */
+function findSiteMarks(r: Raster): { y: number; h: number; x: number; w: number; s: number }[] {
+  const W = r.W, H = r.H, hits: { y: number; h: number; x: number; w: number; s: number }[] = [];
+  const score = (m: ReturnType<typeof markAt>, x: number, y: number, step: number) => {
+    let n = 0, s = 0, ss = 0, c = 0, tt = 0, tm = 0;
+    for (let j = 0; j < m.h; j += step > 1 ? 2 : 1) for (let i = 0; i < m.w; i += step) { const v = r.lum[(y + j) * W + x + i], t = m.t[j * m.w + i]; n++; s += v; ss += v * v; c += v * t; tt += t * t; tm += t; }
+    const d = Math.sqrt(Math.max(1, ss - (s * s) / n) * Math.max(1, tt - (tm * tm) / n));
+    return (c - (s * tm) / n) / d;
+  };
+  // the tag is coloured, whatever it is stamped on: rows without colour on the left are skipped (keeps it fast)
+  const seen = new Float32Array(H + 1);
+  for (let y = 0; y < H; y++) { let c = 0; const x1 = Math.round(W * 0.28); for (let x = 2; x < x1; x++) if (r.sat[y * W + x] > 40) c++; seen[y + 1] = seen[y] + c / (x1 - 2); }
+  // rough pass at every size, then the exact size and place around each promising spot
+  for (let f = 0.225; f <= 0.43; f *= 1.07) {
+    const m = markAt(Math.round(W * f)), maxX = Math.round(W * 0.22);
+    for (let y = 0; y + m.h < H; y++) {
+      if ((seen[y + m.h] - seen[y]) / m.h < 0.35) continue;
+      for (let x = 0; x <= maxX && x + m.w <= W; x += 2) {
+        if (score(m, x, y, 5) < 0.33) continue;
+        if (score(m, x, y, 1) < MODELS.markAt - 0.16) continue;
+        for (let dw = -4; dw <= 4; dw += 2) { const q = markAt(m.w + dw); for (const dy of [-1, 0, 1]) for (const dx of [-1, 0, 1]) {
+          if (x + dx < 0 || y + dy < 0 || x + dx + q.w > W || y + dy + q.h > H) continue;
+          const s = score(q, x + dx, y + dy, 1); if (s >= MODELS.markAt) hits.push({ y: (y + dy) / H, h: q.h / H, x: (x + dx) / W, w: q.w / W, s });
+        } }
+      }
+    }
+  }
+  hits.sort((a, b) => b.s - a.s);
+  const out: typeof hits = [];
+  for (const q of hits) if (!out.some((o) => q.y < o.y + o.h && o.y < q.y + q.h)) out.push(q);
+  return out;
+}
+/**
+ * Dicky, 11 Dec 2026: the "ASURASCANS.COM" tag must not be in the cut. It sits near the top or bottom edge of a panel,
+ * so the box ends just before it. When that would cost over a quarter of the picture, the box becomes two: the part
+ * above the tag and the part below it.
+ */
+function trimSiteMarks(r: Raster, boxes: Box[]): Box[] {
+  const marks = findSiteMarks(r);
+  if (!marks.length) return boxes;
+  const k = r.W / r.H, gap = 0.006 * k; // k = one page width in page heights
+  const cut = (b: Box): Box[] => {
+    const bot = b.y + b.h;
+    const m = marks.find((q) => q.x + q.w * 0.5 >= b.x && q.x + q.w * 0.5 <= b.x + b.w && q.y + q.h * 0.15 <= bot - 1e-6 && q.y + q.h * 0.85 >= b.y + 1e-6);
+    if (!m) return [b];
+    const up: Box = { ...b, h: m.y - gap - b.y }, low: Box = { ...b, y: m.y + m.h + gap, h: bot - (m.y + m.h + gap) };
+    const big = up.h >= low.h ? up : low, rest = big === up ? low : up;
+    if (big.h < 0.2 * k) return []; // hardly more than the tag itself
+    const parts = big.h >= 0.75 * b.h || rest.h < 0.4 * k ? [big] : [up, low];
+    return parts.flatMap(cut);
+  };
+  return boxes.flatMap(cut).map((b, i) => ({ ...b, order: i }));
+}
+
 /** What a box looks like as a picture: tone mix, paper, black, colour, fine texture, shape. */
 function pictureFeatures(r: Raster, b: Box): number[] | null {
   const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
@@ -661,7 +732,7 @@ function keepChance(r: Raster, b: Box): number {
   return 1 / (1 + Math.exp(-s));
 }
 /** swappable so the replay test can use models fitted without the page under test */
-const MODELS = { guard: GUARD, seam: SEAM, keepAt: 0.4, seamAt: 0.5, seamEase: 0.4, looksKept: (r: Raster, b: Box, _rule: string) => keepChance(r, b) > MODELS.keepAt };
+const MODELS = { guard: GUARD, seam: SEAM, markAt: 0.56, keepAt: 0.4, seamAt: 0.5, seamEase: 0.4, looksKept: (r: Raster, b: Box, _rule: string) => keepChance(r, b) > MODELS.keepAt };
 
 const seamFeature = (r: Raster, b: Box, y0: number, n: number): number[][] => {
   const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
@@ -1253,7 +1324,7 @@ export async function suggestCutsLocal(pageUrl: string, category?: string): Prom
   const cut = cutWithIntegral(inkIntegral(r, params.bgLight, params.darkGutters), params);
   const small = shrinkRaster(r, 120);
   const boxes = adjustEdges(small, refineBoxes(small, cut, profile?.refine), profile?.edges);
-  return filterRejected(profile?.reject, r, boxes, small).map(toRect1000);
+  return trimSiteMarks(r, filterRejected(profile?.reject, r, boxes, small)).map(toRect1000);
 }
 
 /**

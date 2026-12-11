@@ -25,4 +25,4 @@ if __name__=='__main__':
      '// Fitted on Dicky\'s own saved cuts (see "Standing rules" in cutLearning.ts). Generated: do not edit by hand.\n'
      f'export const AD_W = {W}, AD_H = {H};\n/** site cards that are never a panel; "from" = first column compared (the cover on the left differs per title) */\nexport const ADS: {{ from: number; t: number[] }}[] = '+json.dumps(ads,separators=(',',':'))+';\n'
      'export const GUARD: { w: number[]; mu: number[]; sd: number[] } = '+json.dumps(g,separators=(',',':'))+';\n'
-     'export const SEAM: { j: number[]; t: number[]; v: number[] }[] = '+json.dumps(sm,separators=(',',':'))+';\n')
+     'export const SEAM: { j: number[]; t: number[]; v: number[] }[] = '+json.dumps(sm,separators=(',',':'))+';\n'+open('mark.ts.txt').read())
