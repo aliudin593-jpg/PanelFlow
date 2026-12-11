@@ -16,6 +16,7 @@
 // uses 0..1000; helpers below convert.
 import { openDB, type IDBPDatabase } from 'idb';
 import { desktop } from './desktop';
+import { GUARD, SEAM, ADS, AD_W, AD_H } from './cutModels';
 
 export interface Box { x: number; y: number; w: number; h: number; order: number }
 export interface Rect1000 { x: number; y: number; width: number; height: number; id?: string }
@@ -413,7 +414,7 @@ async function preparePage(rec: CutRecord): Promise<PreparedPage | null> {
 // ---------------------------------------------------------------------------
 // "Dicky deletes this": learned from the Gaya Saya boxes he removed before saving
 // ---------------------------------------------------------------------------
-export interface RejectExample { f: number[]; h: string; del: 0 | 1; p?: number }
+export interface RejectExample { f: number[]; h: string; del: 0 | 1; p?: number; /** looks like a picture he keeps (standing rule 2) */ safe?: 1 }
 export interface RejectParams { k: number; vote: number; minDel: number }
 /** "balloon on its own": bright centre with little ink, plain (white or dark) surroundings, no artwork */
 export interface BalloonRule { centerWhite: number; ringPlain: number; maxCenterDark: number }
@@ -488,8 +489,8 @@ const hamming = (a: string, b: string) => { let d = 0; for (let i = 0; i < a.len
 
 /** Guessed boxes he removed = "delete" examples; every box he kept or drew = "keep" examples. */
 function rejectExamplesOf(rec: CutRecord, r: Raster): RejectExample[] {
-  const out: RejectExample[] = [];
-  const add = (b: Box, del: 0 | 1) => { const f = boxFeatures(r, b); if (f) out.push({ f, h: boxHash(r, b), del }); };
+  const out: RejectExample[] = [], small = shrinkRaster(r, 120);
+  const add = (b: Box, del: 0 | 1) => { const f = boxFeatures(r, b); if (f) out.push({ f, h: boxHash(r, b), del, ...(MODELS.looksKept(small, b, 'hapus') ? { safe: 1 as const } : {}) }); };
   if (rec.suggestion?.boxes.length) {
     const kept = new Set(matchBoxes(rec.suggestion.boxes, rec.boxes, 0.3).map((m) => m.p));
     rec.suggestion.boxes.forEach((b, i) => { if (!kept.has(i)) add(b, 1); });
@@ -516,18 +517,20 @@ interface RejectEvidence { hash: boolean; near: { del: boolean; d: number }[] }
 
 /** What the learned examples say about one box (examples of page `exclude` are ignored: used to test fairly). */
 function evidenceFor(model: RejectModel, f: number[], h: string, exclude?: number): RejectEvidence {
-  let bestDel = 99, bestKeep = 99;
+  let bestDel = 99, bestKeep = 99, sameDel = 0, sameKeep = 0;
   const dist: { del: boolean; d: number }[] = [];
   for (const e of model.examples) {
     if (exclude !== undefined && e.p === exclude) continue;
     const d = hamming(h, e.h); if (e.del) bestDel = Math.min(bestDel, d); else bestKeep = Math.min(bestKeep, d);
+    if (d <= 4) { if (e.del) sameDel++; else sameKeep++; }
     if (e.f.length !== f.length) continue;
     let s2 = 0; for (let i = 0; i < f.length; i++) s2 += ((e.f[i] - f[i]) / model.scale[i]) ** 2;
     dist.push({ del: !!e.del, d: Math.sqrt(s2) });
   }
   const texture = h.split('').reduce((n, c) => n + (parseInt(c, 16).toString(2).match(/1/g)?.length || 0), 0);
   dist.sort((a, b) => a.d - b.d);
-  return { hash: texture >= 8 && texture <= 56 && bestDel <= 8 && bestDel < bestKeep, near: dist.slice(0, 9) };
+  // a picture he deleted again and again stays deleted, even if it slipped into a chapter once or twice
+  return { hash: texture >= 8 && texture <= 56 && bestDel <= 8 && (bestDel < bestKeep || (sameDel >= 3 && sameDel > 2 * sameKeep)), near: dist.slice(0, 9) };
 }
 
 function decide(ev: RejectEvidence, p: RejectParams, deletions: number): boolean {
@@ -545,9 +548,10 @@ function rejects(model: RejectModel, f: number[], h: string): boolean {
   return decide(evidenceFor(model, f, h), model.params, model.deletions);
 }
 
-function filterRejected(model: RejectModel | undefined, r: Raster, boxes: Box[]): Box[] {
+function filterRejected(model: RejectModel | undefined, r: Raster, boxes: Box[], small = shrinkRaster(r, 120)): Box[] {
+  boxes = boxes.filter((b) => !isSiteCard(r, b) && !isSiteCard(r, trimToContent(r, b)));
   if (!model || model.v !== 2) return boxes;
-  return boxes.filter((b) => { const f = boxFeatures(r, b); return !f || !rejects(model, f, boxHash(r, b)); });
+  return boxes.filter((b) => { const f = boxFeatures(r, b); return !f || !rejects(model, f, boxHash(r, b)) || MODELS.looksKept(small, b, 'hapus'); });
 }
 
 /**
@@ -560,18 +564,22 @@ function tuneReject(model: RejectModel) {
   const evD = dels.map((e) => evidenceFor(model, e.f, e.h, e.p));
   const evK = keeps.map((e) => evidenceFor(model, e.f, e.h, e.p));
   const maxWrong = Math.max(1, Math.floor(keeps.length * 0.02));
-  let best: { balloon: BalloonRule | null; params: RejectParams; hit: number; wrong: number; score: number } | null = null;
+  type Pick = { balloon: BalloonRule | null; params: RejectParams; hit: number; wrong: number; score: number };
+  let best: Pick | null = null, fallback: Pick | null = null;
   const balloons: (BalloonRule | null)[] = [null];
   for (const a of [0.45, 0.55, 0.65]) for (const b of [0.3, 0.45, 0.6]) for (const c of [0.3, 0.45]) balloons.push({ centerWhite: a, ringPlain: b, maxCenterDark: c });
   for (const balloon of balloons) for (const k of [5, 7, 9]) for (const vote of [0.4, 0.5, 0.6]) for (const minDel of [2, 3]) {
     const params = { k, vote, minDel };
     let hit = 0, wrong = 0;
-    dels.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evD[i], params, model.deletions)) hit++; });
-    keeps.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evK[i], params, model.deletions)) wrong++; });
-    if (wrong > maxWrong) continue;
+    dels.forEach((e, i) => { if (!e.safe && (isBalloon(e.f, balloon) || decide(evD[i], params, model.deletions))) hit++; });
+    keeps.forEach((e, i) => { if (!e.safe && (isBalloon(e.f, balloon) || decide(evK[i], params, model.deletions))) wrong++; });
     const score = hit - 4 * wrong;
+    if (!fallback || score > fallback.score) fallback = { balloon, params, hit, wrong, score };
+    if (wrong > maxWrong) continue;
     if (!best || score > best.score) best = { balloon, params, hit, wrong, score };
   }
+  // never end up without any tuning: that silently threw away everything learned before
+  if (!best) best = fallback;
   // a lone balloon is never kept (Dicky's standing rule): if no balloon rule fit the strict limit, allow one
   // that wrongly drops at most 4% of his kept boxes
   if (best && !best.balloon) {
@@ -579,8 +587,8 @@ function tuneReject(model: RejectModel) {
     let alt: typeof best | null = null;
     for (const balloon of balloons.slice(1)) {
       let hit = 0, wrong = 0;
-      dels.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evD[i], best!.params, model.deletions)) hit++; });
-      keeps.forEach((e, i) => { if (isBalloon(e.f, balloon) || decide(evK[i], best!.params, model.deletions)) wrong++; });
+      dels.forEach((e, i) => { if (!e.safe && (isBalloon(e.f, balloon) || decide(evD[i], best!.params, model.deletions))) hit++; });
+      keeps.forEach((e, i) => { if (!e.safe && (isBalloon(e.f, balloon) || decide(evK[i], best!.params, model.deletions))) wrong++; });
       if (wrong > loose || hit <= best.hit) continue;
       const score = hit - 2 * wrong;
       if (!alt || score > alt.score) alt = { balloon, params: best.params, hit, wrong, score };
@@ -589,6 +597,112 @@ function tuneReject(model: RejectModel) {
   }
   if (best) { model.balloon = best.balloon; model.params = best.params; }
   return { deletions: dels.length, learned: best?.hit ?? 0, keptWronglyDropped: best?.wrong ?? 0, balloonRule: !!best?.balloon };
+}
+
+// ---------------------------------------------------------------------------
+// Standing rules that do not depend on training (Dicky, 11 Dec 2026). They are shipped with the app, so pressing
+// "Belajar", or a page saved by accident, can never switch them off:
+//  1. the scanlation site's own cards (cover/credit card, "Read at ...") are never a panel;
+//  2. no learned rule may throw away a box that looks like a picture he keeps (dark, pale or low-contrast panels);
+//  3. a tall strip is divided where the picture changes, never at an even share of its height.
+// Models in cutModels.ts are fitted on his own saved pages.
+// ---------------------------------------------------------------------------
+/** Grey thumbnail of a box (AD_W x AD_H). */
+function thumbOf(r: Raster, b: Box): Float64Array {
+  const t = new Float64Array(AD_W * AD_H), x0 = b.x * r.W, y0 = b.y * r.H, cw = (b.w * r.W) / AD_W, ch = (b.h * r.H) / AD_H;
+  for (let j = 0; j < AD_H; j++) for (let i = 0; i < AD_W; i++) {
+    let s = 0, n = 0;
+    const ya = Math.floor(y0 + j * ch), yz = Math.max(ya + 1, Math.floor(y0 + (j + 1) * ch)), xa = Math.floor(x0 + i * cw), xz = Math.max(xa + 1, Math.floor(x0 + (i + 1) * cw));
+    for (let y = Math.max(0, ya); y < Math.min(r.H, yz); y++) for (let x = Math.max(0, xa); x < Math.min(r.W, xz); x++) { s += r.lum[y * r.W + x]; n++; }
+    t[j * AD_W + i] = n ? s / n : 255;
+  }
+  return t;
+}
+/** Likeness (-1..1) of a box to a known card, over the columns that stay the same in every chapter and title. */
+function adLikeness(t: ArrayLike<number>, ad: { from: number; t: number[] }): number {
+  let n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+  for (let j = 0; j < AD_H; j++) for (let i = ad.from; i < AD_W; i++) { const a = t[j * AD_W + i], b = ad.t[j * AD_W + i]; n++; sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b; }
+  const d = Math.sqrt((saa - (sa * sa) / n) * (sbb - (sb * sb) / n));
+  return d > 0 ? (sab - (sa * sb) / n) / d : 0;
+}
+function isSiteCard(r: Raster, b: Box): boolean {
+  const aspect = (b.h * r.H) / (b.w * r.W);
+  if (aspect < 0.5 || aspect > 0.85) return false; // the cards are 3:2 pictures
+  const t = thumbOf(r, b);
+  return ADS.some((ad) => adLikeness(t, ad) >= 0.8);
+}
+
+/** What a box looks like as a picture: tone mix, paper, black, colour, fine texture, shape. */
+function pictureFeatures(r: Raster, b: Box): number[] | null {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
+  const y0 = Math.max(0, Math.floor(b.y * r.H)), y1 = Math.min(r.H, Math.ceil((b.y + b.h) * r.H));
+  if (x1 - x0 < 3 || y1 - y0 < 3) return null;
+  const hist = new Uint32Array(256), W = r.W;
+  let n = 0, white = 0, black = 0, sat = 0, tex = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const p = y * W + x, l = r.lum[p], s = r.sat[p];
+    n++; hist[(l >> 2) * 4 + (s >> 6)]++;
+    if (l > 235 && s < 16) white++; else if (l < 12) black++;
+    if (s > 30) sat++;
+    if (x + 1 < x1 && y + 1 < y1 && Math.abs(l - r.lum[p + 1]) + Math.abs(l - r.lum[p + W]) >= 3) tex++;
+  }
+  let ent = 0, mode = 0;
+  for (const h of hist) if (h) { const q = h / n; ent -= q * Math.log2(q); if (q > mode) mode = q; }
+  const asp = Math.log((y1 - y0) / (x1 - x0)), hw = Math.log((y1 - y0) / W);
+  const f = [ent, mode, white / n, black / n, sat / n, tex / n, asp, b.w, hw];
+  return [...f, ent * ent, mode * mode, f[2] * f[2], f[5] * f[5], asp * asp, b.w * b.w, hw * hw, ent * hw, f[2] * hw, b.w * asp, ent * b.w];
+}
+/** Chance that Dicky keeps this box although a learned rule wants to drop it. */
+function keepChance(r: Raster, b: Box): number {
+  const f = pictureFeatures(r, b);
+  if (!f) return 0;
+  const M = MODELS.guard; let s = M.w[f.length];
+  f.forEach((v, j) => { s += (M.w[j] * (v - M.mu[j])) / M.sd[j]; });
+  return 1 / (1 + Math.exp(-s));
+}
+/** swappable so the replay test can use models fitted without the page under test */
+const MODELS = { guard: GUARD, seam: SEAM, keepAt: 0.4, seamAt: 0.5, seamEase: 0.4, looksKept: (r: Raster, b: Box, _rule: string) => keepChance(r, b) > MODELS.keepAt };
+
+const seamFeature = (r: Raster, b: Box, y0: number, n: number): number[][] => {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
+  const w = x1 - x0, L = r.lum, S = r.sat, W = r.W; const at = (x: number, j: number) => L[(y0 + j) * W + x];
+  const step = new Float64Array(n), wide = new Float64Array(n), cross = new Float64Array(n), white = new Float64Array(n), edge = new Float64Array(n), mL = new Float64Array(n + 1), mS = new Float64Array(n + 1), mE = new Float64Array(n + 1);
+  for (let j = 0; j < n; j++) { let e = 0, wh = 0, sl = 0, ss = 0; for (let x = x0; x < x1; x++) { const l = at(x, j); sl += l; ss += S[(y0 + j) * W + x]; if (l > 235) wh++; if (x + 1 < x1 && Math.abs(l - at(x + 1, j)) > 22) e++; }
+    edge[j] = e / w; white[j] = wh / w; mL[j + 1] = mL[j] + sl / w; mS[j + 1] = mS[j] + ss / w; mE[j + 1] = mE[j] + e / w;
+    if (j >= 2 && j < n - 2) { let s = 0, c = 0, k = 0; for (let x = x0; x < x1; x++) { const d = Math.abs(at(x, j - 1) - at(x, j + 1)); s += d; if (d > 18) k++; if (x + 1 < x1) { const a = at(x + 1, j - 2) - at(x, j - 2), z = at(x + 1, j + 2) - at(x, j + 2); if (Math.abs(a) > 22 && Math.abs(z) > 22 && a * z > 0) c++; } } step[j] = s / w / 64; wide[j] = k / w; cross[j] = c / w; } }
+  const band = (m: Float64Array, a: number, z: number) => { a = Math.max(0, a); z = Math.min(n, z); return z > a ? (m[z] - m[a]) / (z - a) : 0; };
+  // longest unbroken horizontal edge, and colour mix (8 brightness x 3 colour steps) above vs below
+  const run = new Float64Array(n), dark = new Float64Array(n); const HB = 24, cum = new Float32Array((n + 1) * HB);
+  for (let j = 0; j < n; j++) { let best = 0, cur = 0, miss = 0, dk = 0; for (let x = x0; x < x1; x++) { const l = at(x, j); cum[(j + 1) * HB + (l >> 5) * 3 + Math.min(2, S[(y0 + j) * W + x] >> 5)] += 1 / w; if (j >= 1 && j < n - 1) { const d = Math.abs(at(x, j - 1) - at(x, j + 1)), t = Math.min(at(x, j - 1), at(x, j + 1)) - l; if (t > 25) dk++; if (d > 14 || t > 25) { cur++; miss = 0; } else if (++miss > 2) cur = 0; if (cur > best) best = cur; } } run[j] = best / w; dark[j] = dk / w; for (let k = 0; k < HB; k++) cum[(j + 1) * HB + k] += cum[j * HB + k]; }
+  const hd = (j: number, q: number) => { const a0 = Math.max(0, j - 1 - q), a1 = Math.max(a0 + 1, j - 1), z0 = Math.min(n - 1, j + 2), z1 = Math.min(n, Math.max(z0 + 1, j + 2 + q)); let d = 0; for (let k = 0; k < HB; k++) d += Math.abs((cum[a1 * HB + k] - cum[a0 * HB + k]) / (a1 - a0) - (cum[z1 * HB + k] - cum[z0 * HB + k]) / (z1 - z0)); return d / 2; };
+  const B = Math.round(w * 0.15), B2 = Math.round(w * 0.45), out: number[][] = [];
+  for (let j = 0; j < n; j++) { let avg = 0, k = 0; for (let i = Math.max(0, j - 8); i <= Math.min(n - 1, j + 8); i++) if (Math.abs(i - j) > 2) { avg += wide[i]; k++; } avg /= k || 1;
+    out.push([step[j], wide[j], wide[j] - avg, cross[j], white[j], edge[j], Math.abs(band(mL, j - B, j - 1) - band(mL, j + 2, j + B)) / 64, Math.abs(band(mS, j - B, j - 1) - band(mS, j + 2, j + B)) / 64, Math.abs(band(mE, j - B, j - 1) - band(mE, j + 2, j + B)) * 4, Math.abs(band(mL, j - B2, j - 1) - band(mL, j + 2, j + B2)) / 64, Math.max(...[-1, 0, 1].map((o) => white[j + o] || 0)) > 0.85 ? 1 : 0, wide[j] * wide[j], Math.min(band(mE, j - 4, j - 1), band(mE, j + 2, j + 5)) * 4, run[j], Math.max(run[j - 1] || 0, run[j], run[j + 1] || 0), dark[j], hd(j, 5), hd(j, 18), hd(j, 54), band(mE, j - 18, j - 1), band(mE, j + 2, j + 19), band(mL, j - 18, j - 1) / 255, band(mL, j + 2, j + 19) / 255, Math.max(...[-4, -3, -2, 2, 3, 4].map((o) => wide[j + o] || 0)), white[j - 4] || 0, white[j + 4] || 0]); }
+  return out;
+};
+/** Per row of the box: how likely Dicky would end one panel and start the next there. */
+function seamScores(r: Raster, b: Box, y0: number, n: number): Float32Array {
+  const f = seamFeature(r, b, y0, n), out = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    let s = 0;
+    for (const t of MODELS.seam) { let k = 0; while (k < 7 && t.j[k] >= 0) k = f[j][t.j[k]] <= t.t[k] ? 2 * k + 1 : 2 * k + 2; s += t.v[k]; }
+    out[j] = s;
+  }
+  return out;
+}
+/**
+ * Divide rows a..z of a tall box where the picture changes. The taller the piece, the less sure the place has to be;
+ * a tall piece without any such place stays whole (cutting through a character is worse than a long panel, which the
+ * video scrolls anyway).
+ */
+function splitByPicture(score: Float32Array, a: number, z: number, wPx: number, maxAspect: number): [number, number][] {
+  const asp = (z - a) / wPx;
+  if (asp <= maxAspect) return [[a, z]];
+  const pad = Math.round(0.6 * wPx), need = MODELS.seamAt - MODELS.seamEase * (asp - maxAspect);
+  let best = -1, bv = -Infinity;
+  for (let j = a + pad; j < z - pad; j++) if (score[j] > bv) { bv = score[j]; best = j; }
+  if (best < 0 || bv < need) return [[a, z]];
+  return [...splitByPicture(score, a, best, wPx, maxAspect), ...splitByPicture(score, best, z, wPx, maxAspect)];
 }
 
 // ---------------------------------------------------------------------------
@@ -680,7 +794,8 @@ function rowArt(r: Raster, b: Box): { y0: number; art: Float32Array } {
   return { y0, art };
 }
 
-interface RowInfo { y0: number; art: Float32Array; lines?: Map<number, Uint8Array> }
+interface RowInfo { y0: number; art: Float32Array; lines?: Map<number, Uint8Array>; seam?: Float32Array }
+const rowsBox = (r: Raster, b: Box, y0: number, a: number, z: number): Box => ({ x: b.x, w: b.w, y: (y0 + a) / r.H, h: (z - a) / r.H, order: b.order });
 
 /** How many distinct tones (8 brightness x 4 colour steps) cover at least 1.5% of the rows a..z of the box each. */
 function tonesOf(r: Raster, b: Box, y0: number, a: number, z: number): number {
@@ -718,7 +833,7 @@ function refineOne(r: Raster, b: Box, rp: RefineParams, rows?: RowInfo): Box[] {
     pieces = pieces.filter(([a, z]) => z - a >= 0.12 * wPx);
     if (pieces.length > 1) {
       const top = Math.max(...pieces.map(([a, z]) => mean(a, z)));
-      pieces = pieces.filter(([a, z]) => mean(a, z) >= 0.5 * top);
+      pieces = pieces.filter(([a, z]) => mean(a, z) >= 0.5 * top || MODELS.looksKept(r, rowsBox(r, b, y0, a, z), 'garis'));
     }
     if (!pieces.length) pieces = [[0, n]];
   }
@@ -742,21 +857,13 @@ function refineOne(r: Raster, b: Box, rp: RefineParams, rows?: RowInfo): Box[] {
   }
   // 3) mostly empty boxes (SFX lettering on plain background, a balloon on its own): not artwork
   if (minFill) segs = segs.filter(([a, z]) => mean(a, z) >= minFill);
-  if (minTones) segs = segs.filter(([a, z]) => tonesOf(r, b, y0, a, z) >= minTones);
-  // 4) too tall to watch: split at the quietest rows near even split points
+  if (minTones) segs = segs.filter(([a, z]) => tonesOf(r, b, y0, a, z) >= minTones || MODELS.looksKept(r, rowsBox(r, b, y0, a, z), 'warna'));
+  // 4) too tall to watch: split where the picture changes (a narrow decorative bar is not a strip)
   const out: [number, number][] = [];
   for (const [a, z] of segs) {
-    const h = z - a;
-    if (!rp.maxAspect || h <= rp.maxAspect * wPx) { out.push([a, z]); continue; }
-    const parts = Math.ceil(h / (rp.maxAspect * wPx));
-    let prev = a;
-    for (let k = 1; k < parts; k++) {
-      const target = a + (h * k) / parts, win = h / parts * 0.3;
-      let best = Math.round(target), bestV = Infinity;
-      for (let j = Math.max(prev + 1, Math.round(target - win)); j <= Math.min(z - 2, Math.round(target + win)); j++) if (art[j] < bestV) { bestV = art[j]; best = j; }
-      out.push([prev, best]); prev = best;
-    }
-    out.push([prev, z]);
+    if (!rp.maxAspect || b.w < 0.35 || z - a <= rp.maxAspect * wPx) { out.push([a, z]); continue; }
+    const score = info.seam || (info.seam = seamScores(r, b, y0, n));
+    out.push(...splitByPicture(score, a, z, wPx, rp.maxAspect));
   }
   return out.map(([a, z]) => ({ x: b.x, w: b.w, y: (y0 + a) / r.H, h: (z - a) / r.H, order: b.order }));
 }
@@ -841,25 +948,11 @@ function trimEndLine(r: Raster, b: Box, L: number): Box {
   return { ...b, y: (y0 + top) / r.H, h: (bot - top) / r.H };
 }
 
-/** Too tall to watch: split near even points, preferring a frame line, else the quietest row. */
+/** Too tall to watch: split where the picture changes. */
 function splitTall(r: Raster, b: Box, maxH: number): Box[] {
-  const { y0, art } = rowArt(r, b);
-  const n = art.length, wPx = b.w * r.W;
-  if (n <= maxH * wPx) return [b];
-  const ln = lineShareRows(r, b, y0, n);
-  const parts = Math.ceil(n / (maxH * wPx)), out: Box[] = [];
-  let prev = 0;
-  for (let k = 1; k < parts; k++) {
-    const target = (n * k) / parts, win = (n / parts) * 0.45;
-    let best = Math.round(target), bestV = -Infinity;
-    for (let j = Math.max(prev + 1, Math.round(target - win)); j <= Math.min(n - 2, Math.round(target + win)); j++) {
-      const v = ln[j] * 2 - art[j];
-      if (v > bestV) { bestV = v; best = j; }
-    }
-    out.push({ ...b, y: (y0 + prev) / r.H, h: (best - prev) / r.H }); prev = best;
-  }
-  out.push({ ...b, y: (y0 + prev) / r.H, h: (n - prev) / r.H });
-  return out;
+  const y0 = Math.max(0, Math.floor(b.y * r.H)), n = Math.min(r.H - 1, Math.ceil((b.y + b.h) * r.H)) - y0, wPx = b.w * r.W;
+  if (b.w < 0.35 || n <= maxH * wPx) return [b];
+  return splitByPicture(seamScores(r, b, y0, n), 0, n, wPx, maxH).map(([p, q]) => rowsBox(r, b, y0, p, q));
 }
 
 /** Dicky's end rules after the learned trim: speed-line bands, then frame lines, then split what is still too tall. */
@@ -885,7 +978,7 @@ function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
   const tryP = (rp: RefineParams) => { const sc = evalP(rp); if (sc > bestS + 0.002) { bestS = sc; best = rp; } };
   const trimGrid = () => {
     const keep = best;
-    for (const artMin of [0, 0.04, 0.07, 0.1, 0.14, 0.2]) for (const gapRun of [0, 0.15, 0.3, 0.5]) for (const maxAspect of [0, 1, 1.3, 1.7, 2.2, 3]) {
+    for (const artMin of [0, 0.04, 0.07, 0.1, 0.14, 0.2]) for (const gapRun of [0, 0.15, 0.3, 0.5]) for (const maxAspect of [0, 2.2, 3]) {
       if (!artMin && gapRun) continue;
       tryP({ ...keep, artMin, gapRun, maxAspect });
     }
@@ -898,14 +991,17 @@ function tuneRefine(pages: { r: Raster; base: Box[]; truth: Box[] }[]) {
   // Dicky's standing rules (he said so himself, repeatedly): split at border lines and split too-tall boxes.
   // Older cuts in the dataset may not show them yet, so keep each rule on unless it clearly costs fit (> 1 point).
   const forced: string[] = [];
-  const prefer = (key: 'lineRun' | 'maxAspect' | 'endFx' | 'endLine' | 'tallSplit', values: number[]) => {
+  const prefer = (key: 'lineRun' | 'minTones' | 'maxAspect' | 'endFx' | 'endLine' | 'tallSplit', values: number[]) => {
     if (best[key]) return;
     let pick: RefineParams | null = null, pickS = -Infinity;
     for (const v of values) { const rp = { ...best, [key]: v }; const sc = evalP(rp); if (sc > pickS) { pickS = sc; pick = rp; } }
     if (pick && pickS >= bestS - 0.01) { best = pick; bestS = pickS; forced.push(key); }
   };
   prefer('lineRun', [0.5, 0.7, 0.85]);
-  prefer('maxAspect', [3, 2.2, 1.7]);
+  // the guesses this is tuned on were already cleaned by this rule, so it always looks useless here: without this line
+  // one press on Belajar switched it off and the lone effect lettering came back
+  prefer('minTones', [6, 4]);
+  prefer('maxAspect', [3, 2.2]);
   // his 14 before/after screenshots (6 Dec 2026): speed-line strips and balloons above/below a picture are not part
   // of it, the box starts at the frame, and a snap as tall as 3-4 normal ones is split. Tested on his 256 saved pages:
   // together +1.3 points on his newest 100.
@@ -1153,10 +1249,11 @@ export async function suggestCutsLocal(pageUrl: string, category?: string): Prom
   const profile = await getStyleProfile();
   const params = (category && profile?.params[category]) || profile?.params['*'] || DEFAULT_PARAMS;
   const r = await rasterize(pageUrl);
+  if (isSiteCard(r, { x: 0, y: 0, w: 1, h: 1, order: 0 })) return []; // the whole page is the site's cover/credit card
   const cut = cutWithIntegral(inkIntegral(r, params.bgLight, params.darkGutters), params);
   const small = shrinkRaster(r, 120);
   const boxes = adjustEdges(small, refineBoxes(small, cut, profile?.refine), profile?.edges);
-  return filterRejected(profile?.reject, r, boxes).map(toRect1000);
+  return filterRejected(profile?.reject, r, boxes, small).map(toRect1000);
 }
 
 /**

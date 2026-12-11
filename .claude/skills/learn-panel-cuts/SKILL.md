@@ -91,14 +91,24 @@ He has had to repeat these corrections; never ship a cutter change that breaks o
 8. (App) the cutter shows Chapter · Judul · Kategori being cut, opens at 30% view, and a finished cut that is not saved yet is saved automatically before another chapter opens (never lose a cut).
 9. Speed lines / streak effects above or below the art are not artwork (rows with left-right contrast but no
    up-down contrast count as art 0). A border hidden in part by a balloon still counts when it starts at a box side.
+10. **Never take the scanlation site's card**: the cover/credit card (title cover + AsuraScans.com + chapter number +
+    TL/PR/RD/TS + Discord, 3:2 picture, first page since Ch57) and the "Read at AsuraScans.com" end card.
+    `isSiteCard` + `ADS` in `cutModels.ts`; works without training. New design of card = add its thumbnail to `ADS`
+    (`tools/cut-replay/mkmodels.py`).
+11. **Split a tall strip by the picture, never 50:50 and never through a character's head.** `splitByPicture` takes the
+    row most like the borders he draws himself (`SEAM`, fitted on his cuts); no good row = leave it whole.
+12. **Never lose a whole panel.** A learned rule may only drop a box when `keepChance` (`GUARD`) says it does not look
+    like a picture he keeps. Dark, pale and low-contrast panels were being dropped by `minTones`, the line rule and the
+    reject model. An extra box costs him one click; a missing panel he has to notice first.
 Rules 2, 5 and 6 are preferred ON in training (`refineStats.forced`, loose balloon rule up to 4% wrong drops):
 his older cuts predate some rules, so a learned 0 is only kept when the rule clearly hurts fit (> 1 point).
 Verify with a synthetic page that has each case (see `__refineTest` in cutLearning.ts) and, after install,
 report `refine`, `refineStats` and `rejectStats` from his real profile honestly.
-- Patterns Dicky always deletes (Dec 2026, Barbarian Chapter 4): the title logo on the first page,
-  a box around only a speech balloon (he never keeps a balloon alone), narrow side strips on a mostly
-  blank page, scanlator credit banners at the end. Never "fix" these by hand-coded rules; make sure
-  the reject model learns them from his deletions.
+- Patterns Dicky always deletes: the title logo on the first page, a lone speech balloon, narrow side strips on a
+  mostly blank page. The reject model learns these. **Site cards are different**: see rule 10, they are dropped by a
+  shipped rule. (This file used to say "never hand-code it, let the model learn". That is exactly why the cover came
+  back at Chapter 57: the site changed its card, the model only learns when he presses Belajar, and two chapters where
+  the card was saved by accident vetoed the lesson.)
 - Numbers shown to Dicky must be honest: after a corrected save the app shows how much of the guess he
   kept (`correctionReport`, pooled over all boxes of the chapter) and how the new guess does on the same
   pages. `Saran tepat` is pooled over boxes too, so a few deleted boxes in a long chapter are visible.
@@ -147,6 +157,10 @@ work on a copy; never edit `cuts.jsonl` in place.
    and suggest fine-tuning a small detector (e.g. `yolo11n`, imgsz 1024). A
    trained ONNX model could later replace the XY-cut step in
    `suggestCutsLocal`.
+
+7. **Replay before shipping** (`tools/cut-replay/README.md`): every cutter change is replayed on all his saved pages,
+   with the models fitted WITHOUT the chapter under test, for his current profile AND for the profile that a press on
+   Belajar would give. Report score, missed panels, wrong seams. Never ship when missed panels or wrong seams go up.
 
 ## Report back
 
