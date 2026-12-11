@@ -317,12 +317,16 @@ export default function CutterApp() {
       });
       setLastSaved(res.panelsDir);
       if (openAfterSave) desktop!.openDir(res.panelsDir);
+      // land on the chapter just cut (its parent, the title folder) instead of resetting to the top of the list
+      const justCut = target.chapterDir;
+      const titleOfCut = savedTitle || justCut.replace(/[\\/][^\\/]+$/, '');
       setPending(null);
       setTarget(null);
       setPages([]);
       setPagesFrom(null);
-      setSelectedChapter(null);
-      if (!titleDir && pickTitleDir) { setLibDir(pickTitleDir); setPick({ kategori: pick.kategori, judul: '' }); }
+      setSelectedChapter(justCut);
+      setLibDir(titleOfCut);
+      if (!titleDir) setPick({ kategori: pick.kategori, judul: '' });
       setLibKey((k) => k + 1);
       await refresh();
     } catch (e: any) {
