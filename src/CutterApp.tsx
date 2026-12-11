@@ -107,7 +107,7 @@ export default function CutterApp() {
   };
   const saveBoxRef = useRef<HTMLDivElement>(null);
   // a cut that still needs a choice (add / replace, or which title): show the save box, not the top
-  useEffect(() => { if (pending && !cutting && !busy) saveBoxRef.current?.scrollIntoView({ block: 'center' }); }, [pending, cutting, busy]);
+  useEffect(() => { if (pending && !cutting && !busy) saveBoxRef.current?.scrollIntoView({ block: 'center', behavior: 'instant' }); }, [pending, cutting, busy]);
   useEffect(() => {
     if (libDir || !info) return;
     desktop!.libraryEnsureDefaults().catch(() => {}).finally(() => {

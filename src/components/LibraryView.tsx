@@ -236,7 +236,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
     const i = rows.findIndex((f) => samePath(f.path, focusChapter));
     const el = i < 0 ? null : listRef.current?.querySelector(`[data-row="${i}"]`);
     if (!el) return; // a new chapter: wait for the list to reload
-    el.scrollIntoView({ block: 'center' });
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
     setFlash(rows[i].path);
     onFocused?.();
   }, [focusChapter, list, results]);
