@@ -65,6 +65,9 @@ tanpa opsi tambahan, dengan nilai `config.video` sekarang (1920x1080, 30 fps, Hi
 kartu judul, minPanelSeconds 2.5, tanpa musik). Cadangannya `tools\config.standar-chapter1.json`. Jangan ubah
 `config.video` kecuali Dicky sendiri yang meminta. Naskah: `_codex.txt` judul + `NN.txt` per panel, Bahasa Indonesia saja.
 Panel panjang (tinggi ≥ 1,5× lebar, atau lebar ≥ 2,4× tinggi): diperbesar sesuai panjang dan detailnya (45% sampai 100% layar, bukan selalu full screen), lalu kamera menyusuri panel perlahan (maks ±150 px/detik). Setiap adegan PERSIS sepanjang suaranya (tidak ada jeda tanpa suara); kalau geseran terlalu jauh untuk durasi itu, panel dikecilkan (zoom out), bukan ditahan lebih lama, atas→bawah / kiri→kanan, muncul dengan "jump in". Setiap panel normal ke-4 juga jump in lalu zoom + geser. Otomatis (config.video.longPanels / jumpEvery / scrollSpeed), tanpa opsi.
+**Gambar bersebelahan** (Dicky, 11 Des 2026): sesekali dua panel berurutan tampil bersamaan, masing-masing memenuhi setengah layar,
+dan kedua narasinya diputar berurutan. Otomatis dan jarang, sekitar 2-7 kali per chapter, hanya untuk panel yang bentuknya cocok
+(tanpa opsi; `--sebelah 0` mematikan, `--sebelah 5` lebih sering). Pasangan tertentu bisa ditulis di Potongan\_sebelah.txt ("07 08").
 Panel yang gambarnya miring/menyamping: tulis nomornya di Potongan\_putar.txt ("80" = putar searah jarum jam, "80 kiri" = berlawanan); panel diputar lalu digeser kiri ke kanan.
 **Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil

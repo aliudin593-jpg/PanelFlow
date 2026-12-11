@@ -176,6 +176,39 @@ async function composeScroll(o) {
   return { out: o.out, kind, share: f, dist: kind === 'tall' ? CH - H : CW - W };
 }
 
+/** The drawn part of a panel: edges that are mostly plain white or black (page gutter) left out. In panel pixels. */
+async function pictureArea(ffmpeg, panel) {
+  const { w, h } = await imageSize(ffmpeg, panel), all = { x: 0, y: 0, w, h }, W = 200, H = Math.max(2, Math.round((h * W) / w));
+  const raw = await new Promise((resolve) => {
+    const p = spawn(ffmpeg, ['-v', 'error', '-i', path.resolve(panel), '-vf', `scale=${W}:${H}:flags=area`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { windowsHide: true }), out = [];
+    p.stdout.on('data', (d) => out.push(d)); p.on('close', () => resolve(Buffer.concat(out))); p.on('error', () => resolve(Buffer.alloc(0)));
+  });
+  if (raw.length < W * H) return all;
+  const plain = (n, at) => { let c = 0; for (let i = 0; i < n; i++) { const v = at(i); if (v > 246 || v < 8) c++; } return c >= n * 0.7; };
+  const col = (x) => plain(H, (y) => raw[y * W + x]), row = (y) => plain(W, (x) => raw[y * W + x]);
+  const run1 = (n, test) => { let a = 0, b = 0; while (a < n * 0.3 && test(a)) a++; while (b < n * 0.3 && test(n - 1 - b)) b++; return [a ? a + 1 : 0, b ? b + 1 : 0]; };
+  const [l, r] = run1(W, col), [t, b] = run1(H, row), k = w / W;
+  return { x: Math.round(l * k), y: Math.round(t * k), w: Math.round(w - (l + r) * k), h: Math.max(2, Math.round(h - (t + b) * k)) };
+}
+
+/**
+ * Two panels side by side (Dicky, 11 Dec 2026): each fills exactly half of the screen, edge to edge, cropped to fit.
+ * A tall panel loses more at the bottom than at the top (heads are at the top). Returns the blurred backdrop the two
+ * halves slide in over, and the two halves.
+ */
+async function composeSplit(o) {
+  const W = o.width, H = o.height, hw = even(W / 2), name = o.out.replace(/\.png$/, '');
+  const cropTo = async (panel) => { const a = await pictureArea(o.ffmpeg, panel); return `crop=${a.w}:${a.h}:${a.x}:${a.y},`; };
+  const half = async (panel, out) => {
+    await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(panel), '-vf', `${await cropTo(panel)}scale=${hw}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${hw}:${H}:(iw-ow)/2:(ih-oh)*0.3,setsar=1`, '-frames:v', '1', path.resolve(out)], o.workDir);
+    return out;
+  };
+  await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.left), '-vf', `${background(W, H)},vignette=angle=PI/3.6,setsar=1`, '-frames:v', '1', path.resolve(o.out)], o.workDir);
+  return { out: o.out, left: await half(o.left, `${name}-kiri.png`), right: await half(o.right, `${name}-kanan.png`) };
+}
+/** A panel fits half a screen when its shape is near enough to 8:9, so cropping takes at most about a third. */
+function fitsHalf(w, h) { return w / h > 0.667 && w / h < 1.3; }
+
 /**
  * Subtitle as a separate transparent W x H picture, laid over the video AFTER the
  * camera move, so the text stays still while the picture zooms / pans.
@@ -220,4 +253,4 @@ async function composeTitleCard(o) {
   return o.out;
 }
 
-module.exports = { composeScroll, longKind, composeFrame, composeSubtitle, composeTitleCard, imageSize, wrap, findFont };
+module.exports = { pictureArea, composeSplit, fitsHalf, composeScroll, longKind, composeFrame, composeSubtitle, composeTitleCard, imageSize, wrap, findFont };

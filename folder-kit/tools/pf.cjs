@@ -26,7 +26,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const voiceStudio = require('./lib/voiceStudio.cjs');
 const { renderVideo, concatParts } = require('./lib/videoRender.cjs');
-const { composeScroll, composeFrame, composeSubtitle, composeTitleCard, findFont } = require('./lib/compose.cjs');
+const { composeScroll, composeFrame, composeSubtitle, composeTitleCard, findFont, composeSplit, fitsHalf, pictureArea } = require('./lib/compose.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const DIRS = { panels: 'Panels', pages: 'Halaman', text: 'Teks', audio: 'Audio', video: 'Video' };
@@ -81,7 +81,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const k = a.slice(2);
-      if (['from', 'to', 'out', 'voice'].includes(k)) out[k] = argv[++i];
+      if (['from', 'to', 'out', 'voice', 'sebelah'].includes(k)) out[k] = argv[++i];
       else out[k] = true;
     } else out._.push(a);
   }
@@ -226,7 +226,21 @@ async function makeVideo(args, cfg) {
           if (m) putar.set(m[1].replace(/\.[^.]+$/, ''), (m[2] || 'kanan').toLowerCase());
         }
       } catch {}
-      for (const it of items) {
+      // Side by side (Dicky, 11 Dec 2026): now and then two panels that follow each other share one scene, each filling half
+      // of the screen, while both narrations play one after the other. Picked by itself, on average every `splitEvery`
+      // panels (config.video.splitEvery or --sebelah N; 0 = never); Potongan\_sebelah.txt can name pairs by hand: "07 08".
+      const sebelah = new Set();
+      try {
+        for (const line of fs.readFileSync(path.join(abs('panels', rel), '_sebelah.txt'), 'utf8').split(/\r?\n/)) {
+          const m = line.trim().match(/^(\d+)[\s,+-]+(\d+)/);
+          if (m && Number(m[2]) === Number(m[1]) + 1) sebelah.add(Number(m[2]));
+          else if (m) console.log(`  _sebelah.txt: "${line.trim()}" dilewati (harus dua panel yang berurutan)`);
+        }
+      } catch {}
+      const splitEvery = args.sebelah !== undefined ? Number(args.sebelah) || 0 : v.splitEvery ?? 8;
+      const gaps = [0, 2, -2, 1, -1]; // uneven distances, so it does not come at a fixed beat
+      let splits = 0, lastSplit = -2, prev = null;
+      for (const [k, it] of items.entries()) {
         const frame = path.join(work, `f-${parts.length}-${it.name}.png`.replace(/[^\w.\-]+/g, '_'));
         let image = it.image;
         const turn = putar.get(it.name) || putar.get(String(Number(it.name)));
@@ -241,6 +255,18 @@ async function makeVideo(args, cfg) {
         // The scene lasts exactly as long as its narration (never silent stretches): when the slide would be too fast
         // for that time, the panel is shown smaller (zoomed out) so the distance fits (Dicky, 6 Des 2026).
         const seconds = audioDuration ? audioDuration + 0.4 : (v.minPanelSeconds || 2.5);
+        const shape = await pictureArea(ffmpeg, image), here = { image, fits: !turn && fitsHalf(shape.w, shape.h), it, wav: hasAudio ? wav : null, audioDuration };
+        const pair = prev && here.wav && prev.wav && (sebelah.has(Number(it.name)) || (splitEvery > 0 && here.fits && prev.fits && k - lastSplit >= splitEvery + gaps[splits % gaps.length]));
+        if (pair) {
+          const split = await composeSplit({ ffmpeg, left: prev.image, right: image, out: frame, workDir: work, width: W, height: H });
+          const sub = v.subtitles !== false ? await composeSubtitle({ ffmpeg, out: frame.replace(/\.png$/, '-sub.png'), workDir: work, width: W, height: H, subtitle: `${prev.it.text} ${it.text}`, font: cfg.font }) : null;
+          const second = prev.audioDuration + 0.4; // the same pause as between two scenes
+          segs[segs.length - 1] = { split, jump: true, framePath: frame, subtitlePath: sub, audioPath: prev.wav, audioPath2: wav, audioOffset2: second, audioDuration: second + audioDuration, minDuration: v.minPanelSeconds || 2.5 };
+          lastSplit = k; splits++; prev = null;
+          console.log(`  bersebelahan: ${it.name} dengan panel sebelumnya`);
+          continue;
+        }
+        prev = here;
         const scroll = v.longPanels !== false ? await composeScroll({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, speed: v.scrollSpeed || 150, seconds }) : null;
         if (!scroll) await composeFrame({ ffmpeg, panel: image, out: frame, workDir: work, width: W, height: H, font: cfg.font });
         normal = scroll ? normal : normal + 1;
