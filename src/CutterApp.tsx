@@ -97,6 +97,17 @@ export default function CutterApp() {
   const [listing, setListing] = useState<ExplorerListing | null>(null);
   const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
   const [chapterName, setChapterName] = useState('Chapter 1');
+  // The cutter replaces the whole page, so the Library comes back scrolled to Chapter 1.
+  // This is the chapter it must scroll to instead: the one that was just cut.
+  const [focusChapter, setFocusChapter] = useState<string | null>(null);
+  const backToChapter = (dir: string | null) => {
+    if (!dir) return;
+    setLibDir(dir.replace(/[\\/][^\\/]+[\\/]?$/, ''));
+    setFocusChapter(dir);
+  };
+  const saveBoxRef = useRef<HTMLDivElement>(null);
+  // a cut that still needs a choice (add / replace, or which title): show the save box, not the top
+  useEffect(() => { if (pending && !cutting && !busy) saveBoxRef.current?.scrollIntoView({ block: 'center' }); }, [pending, cutting, busy]);
   useEffect(() => {
     if (libDir || !info) return;
     desktop!.libraryEnsureDefaults().catch(() => {}).finally(() => {
@@ -281,7 +292,7 @@ export default function CutterApp() {
         const c = await cropImage(pages[pg.pageIndex], r);
         if (c) panels.push(c);
       }
-      if (!panels.length) { toast.error('Belum ada kotak potongan.'); return; }
+      if (!panels.length) { toast.error('Belum ada kotak potongan.'); backToChapter(selectedChapter); return; }
       const next = { panels, rects: ordered, suggestions: meta.suggestions };
       setPending(next);
       // empty chapter: nothing to choose, save straight away (one click less)
@@ -322,7 +333,8 @@ export default function CutterApp() {
       setPages([]);
       setPagesFrom(null);
       setSelectedChapter(null);
-      if (!titleDir && pickTitleDir) { setLibDir(pickTitleDir); setPick({ kategori: pick.kategori, judul: '' }); }
+      if (!titleDir && pickTitleDir) setPick({ kategori: pick.kategori, judul: '' });
+      backToChapter(target.chapterDir);
       setLibKey((k) => k + 1);
       await refresh();
     } catch (e: any) {
@@ -364,7 +376,7 @@ export default function CutterApp() {
     const cutTitle = [chap, judul, meta.kategori].filter(Boolean).join(' · '); // chapter first: a long title is cut off at the end
     return (
       <div className="fixed inset-0 bg-black">
-        <ManualPanelSelector images={pages} strip={strip ?? undefined} onComplete={onCutDone} onCancel={() => setCutting(false)} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" title={cutTitle || undefined} />
+        <ManualPanelSelector images={pages} strip={strip ?? undefined} onComplete={onCutDone} onCancel={() => { setCutting(false); backToChapter(selectedChapter); }} onSuggest={(i) => suggest(i)} localOnly finishLabel="Selesai" title={cutTitle || undefined} />
       </div>
     );
   }
@@ -397,7 +409,7 @@ export default function CutterApp() {
           <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
           {page === 'videos' && <VideosView />}
           <div className={page === 'videos' ? 'hidden' : 'space-y-5'}>
-          {libDir && <LibraryView dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} onCutChapter={cutChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
+          {libDir && <LibraryView focusChapter={focusChapter} onFocused={() => setFocusChapter(null)} dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} onCutChapter={cutChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
 
           {titleDir ? (
             <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">
@@ -456,7 +468,7 @@ export default function CutterApp() {
           </div>
 
           {pending && (
-            <div className="rounded-2xl border border-blue-500/40 bg-blue-500/5 p-5 space-y-3">
+            <div ref={saveBoxRef} className="rounded-2xl border border-blue-500/40 bg-blue-500/5 p-5 space-y-3">
               <div className="font-bold flex items-center gap-2"><Save className="w-4 h-4" />Simpan {pending.panels.length} panel</div>
               {!titleDir && !selectedChapter && (
                 <div className="grid sm:grid-cols-3 gap-2 text-sm">

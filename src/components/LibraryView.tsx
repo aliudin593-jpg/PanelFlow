@@ -50,7 +50,12 @@ interface Props {
   nextChapter?: string;
   /** open a chapter's original pages straight in the cutter */
   onCutChapter?: (chapterDir: string) => void;
+  /** scroll to this chapter card as soon as it is in the list (the chapter that was just cut) */
+  focusChapter?: string | null;
+  onFocused?: () => void;
 }
+
+const samePath = (a: string, b: string) => { const n = (p: string) => p.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase(); return n(a) === n(b); };
 
 // covers the main process could not shrink (WebP): shrink here, one at a time, and remember them
 const thumbMemo = new Map<string, string>();
@@ -95,7 +100,7 @@ function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }
   );
 }
 
-export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onSelectChapter, onListing, onMakeVideo, onAddChapter, nextChapter, onCutChapter }: Props) {
+export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onSelectChapter, onListing, onMakeVideo, onAddChapter, nextChapter, onCutChapter, focusChapter, onFocused }: Props) {
   const [list, setList] = useState<ExplorerListing | null>(null);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
@@ -224,6 +229,19 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
   const rows = results ?? list?.folders ?? [];
   rowsRef = rows;
 
+  const listRef = useRef<HTMLDivElement>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusChapter) return;
+    const i = rows.findIndex((f) => samePath(f.path, focusChapter));
+    const el = i < 0 ? null : listRef.current?.querySelector(`[data-row="${i}"]`);
+    if (!el) return; // a new chapter: wait for the list to reload
+    el.scrollIntoView({ block: 'center' });
+    setFlash(rows[i].path);
+    onFocused?.();
+  }, [focusChapter, list, results]);
+  useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 3000); return () => clearTimeout(t); }, [flash]);
+
   return (
     <div className="space-y-5">
       {/* header: back + path + search + add */}
@@ -276,15 +294,15 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
 
       {/* folders: details list or icon grid (small / medium / large), like Windows Explorer */}
       {view === 'details' ? (
-        <div className="rounded-2xl border border-border/60 overflow-hidden">
+        <div ref={listRef} className="rounded-2xl border border-border/60 overflow-hidden">
           <div className="grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-2 text-[11px] uppercase tracking-wider text-foreground/40 border-b border-border/60 bg-foreground/[0.03]">
             <span /><span>Nama</span><span>Isi</span><span />
           </div>
           {rows.map((f, idx) => {
-            const sel = selectedChapter === f.path || picked.includes(f.path);
+            const sel = selectedChapter === f.path || picked.includes(f.path) || flash === f.path;
             const asChapter = level === 'chapter' || f.isChapter;
             return (
-              <div key={f.path} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
+              <div key={f.path} data-row={idx} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
                 <div className="relative w-12 h-12 rounded-md overflow-hidden"><Thumb dir={f.path} box="w-12 h-12" />{box(f, idx, 'absolute top-0.5 left-0.5')}</div>
                 <div className="min-w-0">
                   {renaming === f.path ? nameBox(f) : <div className="text-sm font-semibold truncate">{f.name}</div>}
@@ -302,12 +320,12 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
           )}
         </div>
       ) : (
-        <div className={`grid ${GRID[view]}`}>
+        <div ref={listRef} className={`grid ${GRID[view]}`}>
           {rows.map((f, idx) => {
-            const sel = selectedChapter === f.path || picked.includes(f.path);
+            const sel = selectedChapter === f.path || picked.includes(f.path) || flash === f.path;
             const asChapter = level === 'chapter' || f.isChapter;
             return (
-              <div key={f.path} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group relative rounded-2xl overflow-hidden border-2 cursor-pointer select-none transition-all ${sel ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-border hover:border-blue-500/40'}`}>
+              <div key={f.path} data-row={idx} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group relative rounded-2xl overflow-hidden border-2 cursor-pointer select-none transition-all ${sel ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-border hover:border-blue-500/40'}`}>
                 {box(f, idx, 'absolute top-2 left-2')}
                 {tools(f)}
                 <Thumb dir={f.path} tall={!asChapter} />
