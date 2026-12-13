@@ -143,7 +143,8 @@ async function composeScroll(o) {
   const W = o.width, H = o.height;
   const { w, h } = await imageSize(o.ffmpeg, o.panel);
   const kind = longKind(w, h);
-  if (!kind) return null;
+  // Dicky, 13 Dec 2026: a long panel only ever slides from top to bottom; a very wide one is simply shown whole
+  if (kind !== 'tall') return null;
   // Size adapts to the panel (Dicky, 6 Des 2026: "jangan terlalu berpatokan di 55%"): a panel that is only a little
   // long gets 80-90% of the screen, a very long one ~55%, and a detailed picture (many bytes per pixel) gets up to
   // 100%. Capped so the slide never needs more than ~16.6 s at the slide speed (it stays slow).
@@ -206,6 +207,33 @@ async function composeSplit(o) {
   await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.left), '-vf', `${background(W, H)},vignette=angle=PI/3.6,setsar=1`, '-frames:v', '1', path.resolve(o.out)], o.workDir);
   return { out: o.out, left: await half(o.left, `${name}-kiri.png`), right: await half(o.right, `${name}-kanan.png`) };
 }
+/**
+ * Several panels in a row (Dicky, 13 Dec 2026): 3-5 panels share one screen, side by side in reading order from left
+ * to right, all at the same height. They appear one at a time with their own narration and stay on screen.
+ * rowHeight: the height they get on a W x H screen (0 when they do not fit).
+ */
+const ROW_GAP = 28;
+function rowHeight(aspects, W, H) {
+  const room = W * 0.95 - ROW_GAP * (aspects.length - 1);
+  return Math.floor(Math.min(H * 0.86, room / aspects.reduce((s, a) => s + a, 0)) / 2) * 2;
+}
+async function composeRow(o) {
+  const W = o.width, H = o.height, b = 3;
+  const areas = [];
+  for (const p of o.panels) areas.push(await pictureArea(o.ffmpeg, p));
+  const h = rowHeight(areas.map((a) => a.w / a.h), W, H), ws = areas.map((a) => even((a.w / a.h) * h));
+  let x = Math.round((W - ws.reduce((s, w) => s + w, 0) - ROW_GAP * (ws.length - 1)) / 2);
+  const y = Math.round((H - h) / 2), slots = [], name = o.out.replace(/\.png$/, '');
+  for (const [i, p] of o.panels.entries()) {
+    const a = areas[i], file = `${name}-${i + 1}.png`;
+    await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(p), '-vf', `crop=${a.w}:${a.h}:${a.x}:${a.y},scale=${ws[i]}:${h}:flags=lanczos,format=rgba,pad=${ws[i] + 2 * b}:${h + 2 * b}:${b}:${b}:color=white@0.6,setsar=1`, '-frames:v', '1', path.resolve(file)], o.workDir);
+    slots.push({ file, x: x - b, y: y - b, w: ws[i] + 2 * b, h: h + 2 * b });
+    x += ws[i] + ROW_GAP;
+  }
+  await run(o.ffmpeg, ['-y', '-hide_banner', '-loglevel', 'error', '-i', path.resolve(o.panels[0]), '-vf', `${background(W, H)},vignette=angle=PI/3.6,setsar=1`, '-frames:v', '1', path.resolve(o.out)], o.workDir);
+  return { out: o.out, slots };
+}
+
 /** A panel fits half a screen when its shape is near enough to 8:9, so cropping takes at most about a third. */
 function fitsHalf(w, h) { return w / h > 0.667 && w / h < 1.3; }
 
@@ -253,4 +281,4 @@ async function composeTitleCard(o) {
   return o.out;
 }
 
-module.exports = { pictureArea, composeSplit, fitsHalf, composeScroll, longKind, composeFrame, composeSubtitle, composeTitleCard, imageSize, wrap, findFont };
+module.exports = { rowHeight, composeRow, pictureArea, composeSplit, fitsHalf, composeScroll, longKind, composeFrame, composeSubtitle, composeTitleCard, imageSize, wrap, findFont };

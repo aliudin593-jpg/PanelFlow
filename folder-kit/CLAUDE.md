@@ -64,11 +64,19 @@ berhenti dan laporkan; jangan pakai suara cadangan. Jangan tanya Dicky soal suar
 tanpa opsi tambahan, dengan nilai `config.video` sekarang (1920x1080, 30 fps, High, transisi 0.5, gerakan, subtitle,
 kartu judul, minPanelSeconds 2.5, tanpa musik). Cadangannya `tools\config.standar-chapter1.json`. Jangan ubah
 `config.video` kecuali Dicky sendiri yang meminta. Naskah: `_codex.txt` judul + `NN.txt` per panel, Bahasa Indonesia saja.
-Panel panjang (tinggi ≥ 1,5× lebar, atau lebar ≥ 2,4× tinggi): diperbesar sesuai panjang dan detailnya (45% sampai 100% layar, bukan selalu full screen), lalu kamera menyusuri panel perlahan (maks ±150 px/detik). Setiap adegan PERSIS sepanjang suaranya (tidak ada jeda tanpa suara); kalau geseran terlalu jauh untuk durasi itu, panel dikecilkan (zoom out), bukan ditahan lebih lama, atas→bawah / kiri→kanan, muncul dengan "jump in". Setiap panel normal ke-4 juga jump in lalu zoom + geser. Otomatis (config.video.longPanels / jumpEvery / scrollSpeed), tanpa opsi.
+Panel panjang (tinggi ≥ 1,5× lebar): ada dua cara, bergantian. (1) Digeser SELALU dari atas ke bawah (Dicky, 13 Des 2026:
+TIDAK ADA geser bawah→atas dan TIDAK ADA geser ke samping; panel yang sangat lebar ditampilkan utuh tanpa geser). Panel diperbesar
+sesuai panjang dan detailnya (45-100% layar), kamera menyusuri perlahan (maks ±150 px/detik), adegan PERSIS sepanjang suaranya;
+kalau geseran terlalu jauh, panel dikecilkan, bukan ditahan lebih lama; muncul dengan "jump in". (2) **Panel berjajar**: 3-5 panel
+berurutan dalam satu layar, berdampingan kiri→kanan sesuai urutan baca, muncul SATU PER SATU tepat saat narasinya mulai dan tidak
+hilang (panel sebelumnya sedikit diredupkan); panel pertama selalu masuk dari kiri ke kanan. Dipakai untuk kira-kira 1 dari 3 panel
+panjang dan sesekali untuk panel pendek (sekitar tiap 14 panel), hanya bila semuanya masih besar di layar; panel yang tingginya
+> 3,5× lebar selalu digeser. Setiap panel normal ke-4 juga jump in lalu zoom + geser. Otomatis (config.video.rowEvery / longPanels /
+jumpEvery / scrollSpeed), tanpa opsi (`--berjajar 0` mematikan panel berjajar).
 **Gambar bersebelahan** (Dicky, 11 Des 2026): sesekali dua panel berurutan tampil bersamaan, masing-masing memenuhi setengah layar,
 dan kedua narasinya diputar berurutan. Otomatis dan jarang, sekitar 2-7 kali per chapter, hanya untuk panel yang bentuknya cocok
 (tanpa opsi; `--sebelah 0` mematikan, `--sebelah 5` lebih sering). Pasangan tertentu bisa ditulis di Potongan\_sebelah.txt ("07 08").
-Panel yang gambarnya miring/menyamping: tulis nomornya di Potongan\_putar.txt ("80" = putar searah jarum jam, "80 kiri" = berlawanan); panel diputar lalu digeser kiri ke kanan.
+Panel yang gambarnya miring/menyamping: tulis nomornya di Potongan\_putar.txt ("80" = putar searah jarum jam, "80 kiri" = berlawanan); panel diputar lalu ditampilkan utuh.
 **Suara + render = skrip, 0 token:** jalankan perintah di bawah lalu tunggu sampai selesai (satu perintah, tanpa
 memantau). Selama suara/render: JANGAN kirim kabar progres, jangan membaca gambar/frame, jangan memeriksa hasil
 (tidak ambil frame, tidak cek suara). Kirim satu laporan saja di akhir (lokasi, durasi, ukuran), tanpa beep, atau

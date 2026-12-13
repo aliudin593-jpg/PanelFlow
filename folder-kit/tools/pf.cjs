@@ -26,7 +26,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const voiceStudio = require('./lib/voiceStudio.cjs');
 const { renderVideo, concatParts } = require('./lib/videoRender.cjs');
-const { composeScroll, composeFrame, composeSubtitle, composeTitleCard, findFont, composeSplit, fitsHalf, pictureArea } = require('./lib/compose.cjs');
+const { composeScroll, composeFrame, composeSubtitle, composeTitleCard, findFont, composeSplit, fitsHalf, pictureArea, rowHeight, composeRow } = require('./lib/compose.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const DIRS = { panels: 'Panels', pages: 'Halaman', text: 'Teks', audio: 'Audio', video: 'Video' };
@@ -81,7 +81,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const k = a.slice(2);
-      if (['from', 'to', 'out', 'voice', 'sebelah'].includes(k)) out[k] = argv[++i];
+      if (['from', 'to', 'out', 'voice', 'sebelah', 'berjajar'].includes(k)) out[k] = argv[++i];
       else out[k] = true;
     } else out._.push(a);
   }
@@ -218,7 +218,7 @@ async function makeVideo(args, cfg) {
       let normal = 0;
       const jumpEvery = v.jumpEvery ?? 4;
       // Panels drawn sideways (Dicky, 6 Des 2026): Potongan\_putar.txt lists them, one per line: "80" turns the
-      // panel a quarter turn clockwise, "80 kiri" counter-clockwise. The turned panel then slides left to right.
+      // panel a quarter turn clockwise, "80 kiri" counter-clockwise. The turned panel is then shown whole.
       const putar = new Map();
       try {
         for (const line of fs.readFileSync(path.join(abs('panels', rel), '_putar.txt'), 'utf8').split(/\r?\n/)) {
@@ -240,7 +240,43 @@ async function makeVideo(args, cfg) {
       const splitEvery = args.sebelah !== undefined ? Number(args.sebelah) || 0 : v.splitEvery ?? 8;
       const gaps = [0, 2, -2, 1, -1]; // uneven distances, so it does not come at a fixed beat
       let splits = 0, lastSplit = -2, prev = null;
+      // Panels in a row (Dicky, 13 Dec 2026): 3-5 panels side by side on one screen, appearing one at a time from left to
+      // right with their own narration and staying there. Used for about one long panel in three (the rest slide from
+      // top to bottom) and now and then for short ones, about every `rowEvery` panels (config.video.rowEvery or
+      // --berjajar N; 0 = never). Panels taller than 3.5x their width always slide: in a row they would be too small.
+      const rowEvery = args.berjajar !== undefined ? Number(args.berjajar) || 0 : v.rowEvery ?? 14;
+      const rows = new Map(), shapes = [];
+      for (const it of items) shapes.push(await pictureArea(ffmpeg, it.image));
+      if (rowEvery > 0) {
+        const fits = (k) => { const s = shapes[k], it = items[k]; if (!s || !it.text || !fs.existsSync(path.join(abs('audio', rel), it.name + '.wav'))) return false; const turned = putar.get(it.name) || putar.get(String(Number(it.name))); return !turned && s.h / s.w <= 3.5 && s.w / s.h <= 2.2; };
+        const sizes = [4, 3, 5, 3, 4], jitter = [0, 3, -2, 2, -3];
+        let made = 0, longs = 0, last = -rowEvery;
+        for (let k = 0; k < items.length; k++) {
+          const long = shapes[k] && shapes[k].h / shapes[k].w >= 1.5;
+          const want = k - last >= 6 && ((long && longs++ % 3 === 2) || k - last >= rowEvery + jitter[made % jitter.length]);
+          if (!want || !fits(k) || sebelah.has(Number(items[k].name)) || sebelah.has(Number(items[k].name) + 1)) continue;
+          for (let n = sizes[made % sizes.length]; n >= 3; n--) {
+            if (k + n > items.length || ![...Array(n).keys()].every((j) => fits(k + j))) continue;
+            if (rowHeight(shapes.slice(k, k + n).map((s) => s.w / s.h), W, H) < H * 0.62) continue;
+            rows.set(k, n); made++; last = k + n; k += n - 1; break;
+          }
+        }
+      }
+      let skip = 0;
       for (const [k, it] of items.entries()) {
+        if (skip) { skip--; continue; }
+        if (rows.has(k)) {
+          const n = rows.get(k), group = items.slice(k, k + n), frame = path.join(work, `r-${parts.length}-${it.name}.png`.replace(/[^\w.\-]+/g, '_'));
+          const row = await composeRow({ ffmpeg, panels: group.map((g) => g.image), out: frame, workDir: work, width: W, height: H });
+          const audios = [], at = [];
+          let t = 0;
+          for (const g of group) { const wav = path.join(abs('audio', rel), g.name + '.wav'); audios.push([wav, t]); at.push(t); t += wavDuration(wav) + 0.4; }
+          const sub = v.subtitles !== false ? await composeSubtitle({ ffmpeg, out: frame.replace(/\.png$/, '-sub.png'), workDir: work, width: W, height: H, subtitle: group.map((g) => g.text).join(' '), font: cfg.font }) : null;
+          segs.push({ row: { slots: row.slots, at }, jump: true, framePath: frame, subtitlePath: sub, audioPath: audios[0][0], audios, audioDuration: t - 0.4, minDuration: v.minPanelSeconds || 2.5 });
+          console.log(`  berjajar: ${group.map((g) => g.name).join(' ')}`);
+          skip = n - 1; prev = null;
+          continue;
+        }
         const frame = path.join(work, `f-${parts.length}-${it.name}.png`.replace(/[^\w.\-]+/g, '_'));
         let image = it.image;
         const turn = putar.get(it.name) || putar.get(String(Number(it.name)));
@@ -255,7 +291,7 @@ async function makeVideo(args, cfg) {
         // The scene lasts exactly as long as its narration (never silent stretches): when the slide would be too fast
         // for that time, the panel is shown smaller (zoomed out) so the distance fits (Dicky, 6 Des 2026).
         const seconds = audioDuration ? audioDuration + 0.4 : (v.minPanelSeconds || 2.5);
-        const shape = await pictureArea(ffmpeg, image), here = { image, fits: !turn && fitsHalf(shape.w, shape.h), it, wav: hasAudio ? wav : null, audioDuration };
+        const shape = turn ? await pictureArea(ffmpeg, image) : shapes[k], here = { image, fits: !turn && fitsHalf(shape.w, shape.h), it, wav: hasAudio ? wav : null, audioDuration };
         const pair = prev && here.wav && prev.wav && (sebelah.has(Number(it.name)) || (splitEvery > 0 && here.fits && prev.fits && k - lastSplit >= splitEvery + gaps[splits % gaps.length]));
         if (pair) {
           const split = await composeSplit({ ffmpeg, left: prev.image, right: image, out: frame, workDir: work, width: W, height: H });
@@ -274,7 +310,7 @@ async function makeVideo(args, cfg) {
         const sub = v.subtitles !== false && it.text
           ? await composeSubtitle({ ffmpeg, out: frame.replace(/\.png$/, '-sub.png'), workDir: work, width: W, height: H, subtitle: it.text, font: cfg.font })
           : null;
-        segs.push({ scroll: scroll ? scroll.kind : null, motion: turn && scroll && scroll.kind === 'wide' ? 'scrollright' : undefined, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration, minDuration: v.minPanelSeconds || 2.5 });
+        segs.push({ scroll: scroll ? scroll.kind : null, jump, framePath: frame, subtitlePath: sub, audioPath: hasAudio ? wav : null, audioDuration, minDuration: v.minPanelSeconds || 2.5 });
       }
       // render in parts of up to 40 panels, one chapter never shares a part with another
       for (let i = 0; i < segs.length; i += 40) {

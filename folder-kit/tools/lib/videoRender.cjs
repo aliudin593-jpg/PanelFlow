@@ -12,7 +12,8 @@ const MOTIONS = ['zoomin', 'panright', 'zoomout', 'panup', 'zoomin', 'panleft', 
 /** Length of the quick cut used when a panel "jumps in". */
 const JUMP_CUT = 0.12;
 /** Directions the camera slides along a long panel, taken in turn. */
-const SCROLLS = { tall: ['scrolldown', 'scrollup'], wide: ['scrollright', 'scrollleft'] };
+// Dicky, 13 Dec 2026: only ever top to bottom (no bottom-to-top, no sideways slides)
+const SCROLLS = { tall: ['scrolldown'], wide: ['scrolldown'] };
 /** Directions for a normal panel that jumps in, then zooms and slides. */
 const JUMP_MOVES = ['panright', 'pandown', 'panleft', 'panup'];
 
@@ -139,15 +140,22 @@ function buildFfmpegArgs(job) {
     halfIndex[i] = [seg.split.left, seg.split.right].map((p) => { args.push('-loop', '1', '-framerate', String(fps), '-t', plan[i].length.toFixed(3), '-i', p); return inputIndex++; });
   });
 
+  // panels in a row: one extra picture per panel
+  const rowIndex = {};
+  job.segments.forEach((seg, i) => {
+    if (!seg.row) return;
+    rowIndex[i] = seg.row.slots.map((s) => { args.push('-loop', '1', '-framerate', String(fps), '-t', plan[i].length.toFixed(3), '-i', s.file); return inputIndex++; });
+  });
+
   const audioLabels = [];
   job.segments.forEach((seg, i) => {
     if (!seg.audioPath) return;
     // a side-by-side scene carries the narration of both panels, one after the other
-    const voices = [[seg.audioPath, 0]];
+    const voices = seg.audios ? seg.audios.map(([f, at]) => [f, at / speed]) : [[seg.audioPath, 0]];
     if (seg.audioPath2) voices.push([seg.audioPath2, seg.audioOffset2 / speed]);
     voices.forEach(([file, after], k) => {
     args.push('-i', file);
-    const delay = Math.round((plan[i].audioStart + after) * 1000), id = k ? `a${i}b` : `a${i}`;
+    const delay = Math.round((plan[i].audioStart + after) * 1000), id = k ? `a${i}b${k}` : `a${i}`;
     const chain = ['aresample=48000', 'aformat=channel_layouts=stereo', ...atempoChain(speed), `adelay=${delay}|${delay}`];
     filters.push(`[${inputIndex}:a]${chain.join(',')}[${id}]`);
     audioLabels.push(`[${id}]`);
@@ -168,7 +176,23 @@ function buildFfmpegArgs(job) {
   job.segments.forEach((seg, i) => {
     const W = job.width, H = job.height, L = plan[i].length;
     let fit, move, src = `[${i}:v]`;
-    if (seg.split) {
+    if (seg.row) {
+      // each panel appears when its narration starts and stays; it glides in from the left (the first one from
+      // off screen), and the panels before it dim a little so the eye follows the voice
+      const ease = (t0, d) => `pow(1-min(max((t-${t0.toFixed(3)})/${d},0),1),3)`;
+      const at = seg.row.at.map((a) => plan[i].tin + a / (job.speed || 1));
+      let cur = `[${i}:v]setsar=1,fps=${fps}`;
+      seg.row.slots.forEach((s, j) => {
+        filters.push(`${cur}[rb${i}_${j}]`);
+        filters.push(`[${rowIndex[i][j]}:v]format=rgba,fps=${fps},fade=t=in:st=${at[j].toFixed(3)}:d=0.3:alpha=1[rp${i}_${j}]`);
+        const x = j === 0 ? `${s.x}-${s.x + s.w}*${ease(at[j], 0.55)}` : `${s.x}-70*${ease(at[j], 0.4)}`;
+        const dim = j > 0 ? `,drawbox=x=${seg.row.slots[j - 1].x}:y=${seg.row.slots[j - 1].y}:w=${seg.row.slots[j - 1].w}:h=${seg.row.slots[j - 1].h}:color=black@0.32:t=fill:enable='gte(t,${at[j].toFixed(3)})'` : '';
+        cur = `[rb${i}_${j}][rp${i}_${j}]overlay=x='${x}':y=${s.y}:enable='gte(t,${at[j].toFixed(3)})'${dim}`;
+      });
+      filters.push(`${cur}[rc${i}]`);
+      src = `[rc${i}]`;
+      fit = 'setsar=1'; move = null;
+    } else if (seg.split) {
       // both halves slide in from the sides and meet in the middle, then each moves slowly on its own
       const hw = Math.round(W / 4) * 2, away = `pow(1-min(t/0.45,1),3)`;
       const mv = (k) => { const m = job.motion === false ? null : motionFilter(k, hw, H, L, 0.07); return m ? m + ',setsar=1' : 'setsar=1'; };
@@ -189,7 +213,7 @@ function buildFfmpegArgs(job) {
         : seg.motion || MOTIONS[(i + motionOffset) % MOTIONS.length];
       move = kind ? motionFilter(kind, W, H, L, seg.jump ? 0.16 : undefined) : null;
     }
-    if (seg.jump && i > 0 && !seg.split) move = (move ? move + ',' : '') + jumpInFilter(W, H);
+    if (seg.jump && i > 0 && !seg.split && !seg.row) move = (move ? move + ',' : '') + jumpInFilter(W, H);
     if (subIndex[i] === undefined) {
       filters.push(`${src}${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps},format=yuv420p[v${i}]`);
     } else {
