@@ -16,7 +16,7 @@
 // uses 0..1000; helpers below convert.
 import { openDB, type IDBPDatabase } from 'idb';
 import { desktop } from './desktop';
-import { GUARD, SEAM, ADS, AD_W, AD_H, MARKS, MARK_W, MARK_H } from './cutModels';
+import { GUARD, SEAM, ADS, AD_W, AD_H, MARKS, MARK_W, MARK_H, DROP, DROP_AT } from './cutModels';
 
 export interface Box { x: number; y: number; w: number; h: number; order: number }
 export interface Rect1000 { x: number; y: number; width: number; height: number; id?: string }
@@ -1390,7 +1390,24 @@ export async function trainCutStyle(onProgress?: (msg: string, frac: number) => 
   return profile;
 }
 
-export async function suggestCutsLocal(pageUrl: string, category?: string): Promise<Rect1000[]> {
+/** What a finished box looks like to the learned delete model (see DROP in cutModels). */
+function dropFeatures(sm: Raster, b: Box, n: number): number[] | null {
+  const pf = pictureFeatures(sm, b); if (!pf) return null;
+  const { art } = rowArt(sm, b); let s = 0, busy = 0; for (const v of art) { s += v; if (v > 0.15) busy++; }
+  const L = Math.max(1, art.length), y0 = Math.round(b.y * sm.H), y1 = Math.round((b.y + b.h) * sm.H);
+  return [...pf.slice(0, 9), s / L, busy / L, balloonShare(sm, b, y0, y1), downTexture(sm, b), (b.h * sm.H) / (b.w * sm.W), n];
+}
+/** Drop the boxes Dicky would delete (balloons over background, empty/effect strips); never a box that looks like a picture he keeps. */
+function dropLearned(sm: Raster, boxes: Box[], title?: string): Box[] {
+  const [at, guard] = (title && DROP_AT[title]) || DROP_AT['*'];
+  return boxes.filter((b) => {
+    const f = dropFeatures(sm, b, boxes.length); if (!f) return true;
+    let s = 0; for (const t of DROP) { let k = 0; while (k < 7 && t.j[k] >= 0) k = Math.fround(f[t.j[k]]) <= t.t[k] ? 2 * k + 1 : 2 * k + 2; s += t.v[k]; }
+    return !(s > at && keepChance(sm, b) <= guard);
+  });
+}
+
+export async function suggestCutsLocal(pageUrl: string, category?: string, title?: string): Promise<Rect1000[]> {
   const profile = await getStyleProfile();
   const params = (category && profile?.params[category]) || profile?.params['*'] || DEFAULT_PARAMS;
   const r = await rasterize(pageUrl);
@@ -1398,7 +1415,7 @@ export async function suggestCutsLocal(pageUrl: string, category?: string): Prom
   const cut = cutWithIntegral(inkIntegral(r, params.bgLight, params.darkGutters), params);
   const small = shrinkRaster(r, 120);
   const boxes = adjustEdges(small, refineBoxes(small, cut, profile?.refine), profile?.edges);
-  return trimSiteMarks(r, filterRejected(profile?.reject, r, boxes, small)).map(toRect1000);
+  return dropLearned(small, trimSiteMarks(r, filterRejected(profile?.reject, r, boxes, small)), title).map(toRect1000);
 }
 
 /**

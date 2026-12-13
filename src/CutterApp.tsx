@@ -266,7 +266,7 @@ export default function CutterApp() {
   };
 
   const suggest = async (pageIndex: number) => {
-    const rects = await suggestCutsLocal(pages[pageIndex], meta.kategori);
+    const rects = await suggestCutsLocal(pages[pageIndex], meta.kategori, meta.judul);
     if (!rects.length) toast.info('Belum bisa menebak potongan di halaman ini.');
     return rects.map((r) => ({ x: r.x, y: r.y, width: r.width, height: r.height }));
   };
