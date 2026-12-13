@@ -119,6 +119,19 @@ He has had to repeat these corrections; never ship a cutter change that breaks o
        every rule tried also cut balloons he kept inside Barbarian panels. The tall-panel split point there is right.
     Replay: `tools/cut-replay/full.mts` (all pages, per title, before/after per page). 13 Dec: 0.8030 -> 0.8066, 41 pages
     better, 9 slightly worse (max -0.03, balloons he had kept past a frame).
+15. **13 Dec 2026, evening: The Legendary Hero Ch1-12 (borderless art) learned delete model.** On this title Dicky
+    deleted ~19% of Gaya Saya boxes (Barbarian ~8%): balloons over background art, SFX-only strips, dark/blank strips,
+    and he trims fades/balloons above and below the picture. `dropLearned` (last step of `suggestCutsLocal`) scores every
+    finished box with gradient-boosted trees (`DROP` in cutModels.ts, fitted on 7320 boxes / 724 deleted, features
+    `dropFeatures`) and drops it when score > `DROP_AT[title][0]` and the keep guard (`keepChance`) <= `[1]`. Per title:
+    The Legendary Hero [0.5, 0.4], others [2, 0.2] (Barbarian loses kept panels at lower thresholds). Honest check,
+    chapter-out: Legendary 0.731 -> 0.762 (58 of 219 deletions learned, 5 kept boxes wrongly dropped), Barbarian
+    0.805 -> 0.809. `suggestCutsLocal` now takes the title. Tried and rejected (no gain, chapter-out): per-title retuned
+    refine/edges/reject profile, balloon-end trim (`balloonsIn` is far too permissive: 2/3 of boxes "have" a balloon),
+    a learned top/bottom end-trim model (+0.002), other base cut params (current ones are best for this title).
+    Still open: boxes whose top/bottom include balloons or fades above borderless art (~180 boxes on this title);
+    a framed inner picture on a decorated/dark background (box should snap to the inner frame).
+    Rebuild the trees with the scratch scripts (dset.mts -> dropfit.py) when he has cut many more chapters.
 Rules 2, 5 and 6 are preferred ON in training (`refineStats.forced`, loose balloon rule up to 4% wrong drops):
 his older cuts predate some rules, so a learned 0 is only kept when the rule clearly hurts fit (> 1 point).
 Verify with a synthetic page that has each case (see `__refineTest` in cutLearning.ts) and, after install,
