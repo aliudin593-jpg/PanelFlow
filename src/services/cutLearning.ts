@@ -841,6 +841,7 @@ function lineRows(r: Raster, b: Box, run: number, y0: number, n: number): Uint8A
   const out = new Uint8Array(n);
   if (!r.line || !run) return out;
   const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W)), bw = Math.max(1, x1 - x0);
+  let seam: Float32Array | undefined;
   for (let j = 0; j < n; j++) {
     const row = (y0 + j) * r.W; let best = 0, cur = 0;
     for (let x = x0; x < x1; x++) { if (r.line[row + x]) { cur++; if (cur > best) best = cur; } else cur = 0; }
@@ -849,7 +850,16 @@ function lineRows(r: Raster, b: Box, run: number, y0: number, n: number): Uint8A
     let left = 0, right = 0;
     while (x0 + left < x1 && r.line[row + x0 + left]) left++;
     while (x1 - 1 - right >= x0 && r.line[row + x1 - 1 - right]) right++;
-    if (best / bw >= run || Math.max(left, right) / bw >= run * 0.6) out[j] = 1;
+    // ...but only when what hides the rest of it is a balloon (paper-white), not more artwork: a roof or railing
+    // edge running out of the side of a picture is not a frame (Dicky, MURMUR/WHISPER panel)
+    let off = 0, white = 0;
+    if (best / bw < run) for (let x = x0; x < x1; x++) if (!r.line[row + x]) { off++; if (r.lum[row + x] > 200) white++; }
+    const side = Math.max(left, right) / bw >= run * 0.6;
+    // ...or Dicky's own cutting model sees a scene change there (a figure crossing a real frame)
+    let seamOk = false;
+    if (side && FIX.line && white < 0.6 * off && Math.max(left, right) / bw >= SIDE_LONG) seamOk = true;
+    else if (side && FIX.line && white < 0.6 * off) { seam ??= seamScores(r, b, y0, n); for (let d = -4; d <= 4; d++) if (j + d >= 0 && j + d < n && seam[j + d] >= SIDE_SEAM) seamOk = true; }
+    if (best / bw >= run || (side && (!FIX.line || white >= 0.6 * off || seamOk))) out[j] = 1;
   }
   return out;
 }
@@ -993,7 +1003,8 @@ function trimEndFx(r: Raster, b: Box, S: number): Box {
   return { ...b, y: (y0 + top) / r.H, h: (bot - top) / r.H };
 }
 
-let PLAIN_WHITE = 0.6, PLAIN_SHARE = 0.85;
+let PLAIN_WHITE = 0.6, PLAIN_SHARE = 0.85, FADE_ART = 0.02, FADE_DOWN = 2.5;
+export function __setFade(v: number, d: number) { FADE_ART = v; FADE_DOWN = d; }
 /** for tests only */
 export function __setPlain(white: number, share: number) { PLAIN_WHITE = white; PLAIN_SHARE = share; }
 /** Start/stop at the picture frame: a frame line near an end with far less artwork beyond it than inside. */
@@ -1017,7 +1028,12 @@ function trimEndLine(r: Raster, b: Box, L: number): Box {
     plainPre[j + 1] = plainPre[j] + (c && (wh / c >= PLAIN_WHITE || (bz / c > 0.15 && st / bz >= 0.6)) ? 1 : 0);
   }
   const plain = (a: number, z: number) => (z > a ? (plainPre[z] - plainPre[a]) / (z - a) : 0);
-  const notPicture = (a: number, z: number, ia: number, iz: number) => mean(a, z) < 0.3 * mean(ia, iz) || (PLAIN_SHARE > 0 && plain(a, z) >= PLAIN_SHARE && plain(ia, iz) < 0.3);
+  // colour: share of clearly coloured pixels per row. A black-and-white strip (a balloon, lettering) beyond the
+  // frame of a coloured picture is not part of it (Dicky: "fokus hanya pada gambar", never a balloon in any title)
+  const colPre = new Float64Array(n + 1);
+  for (let j = 0; j < n; j++) { const row = (y0 + j) * r.W; let c = 0; for (let x = x0; x < x1; x++) if (r.sat[row + x] > 40) c++; colPre[j + 1] = colPre[j] + c / Math.max(1, x1 - x0); }
+  const colour = (a: number, z: number) => (z > a ? (colPre[z] - colPre[a]) / (z - a) : 0);
+  const notPicture = (a: number, z: number, ia: number, iz: number) => mean(a, z) < 0.3 * mean(ia, iz) || (PLAIN_SHARE > 0 && plain(a, z) >= PLAIN_SHARE && plain(ia, iz) < 0.3) || (FIX.col && colour(a, z) < 0.005 && colour(ia, iz) > 0.15 && balloonShare(r, b, y0 + a, y0 + z) >= 0.3);
   const lim = Math.min(n - 1, Math.round(wPx)), skip = Math.round(0.04 * wPx);
   let top = 0, bot = n, best = -1, bestV = 0;
   for (let j = skip; j < lim; j++) if (ln[j] >= L && ln[j] > bestV && notPicture(0, j, j, n)) { bestV = ln[j]; best = j; }
@@ -1036,12 +1052,60 @@ function splitTall(r: Raster, b: Box, maxH: number): Box[] {
   return splitByPicture(seamScores(r, b, y0, n), 0, n, wPx, maxH).map(([p, q]) => rowsBox(r, b, y0, p, q));
 }
 
+/** Mean top-to-bottom texture of a box (second difference 2 rows apart): ~0 for flat colour, fades and vertical streaks. */
+function downTexture(r: Raster, b: Box): number {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
+  const y0 = Math.max(2, Math.floor(b.y * r.H)), y1 = Math.min(r.H - 2, Math.ceil((b.y + b.h) * r.H));
+  let s = 0, n = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const p = y * r.W + x; s += Math.abs(r.lum[p - 2 * r.W] + r.lum[p + 2 * r.W] - 2 * r.lum[p]); n++; }
+  return n ? s / n : 99;
+}
+
+/** a side-only frame line over artwork needs at least this cut score from Dicky's seam model */
+const SIDE_SEAM = -1, SIDE_LONG = 0.55;
+/** for tests only: switch the 13 Dec rules off one by one */
+const FIX = { line: 1, col: 1, fade: 1 }; export function __fix(o: Partial<typeof FIX>) { Object.assign(FIX, o); }
+
+/**
+ * Share of rows a..z of the box covered by speech balloons: paper-white blobs (not touching both sides) with some
+ * lettering inside. Used to tell a balloon hanging past a frame from a black-and-white picture.
+ */
+function balloonShare(r: Raster, b: Box, ya: number, yz: number): number {
+  const x0 = Math.max(0, Math.floor(b.x * r.W)), x1 = Math.min(r.W, Math.ceil((b.x + b.w) * r.W));
+  const bw = x1 - x0, n = yz - ya;
+  if (bw < 10 || n < 3) return 0;
+  const paper = (p: number) => r.lum[p] > 215 && r.sat[p] < 30;
+  const seen = new Uint8Array(bw * n), stack: number[] = [];
+  let covered = 0;
+  for (let j = 0; j < n; j++) for (let i = 0; i < bw; i++) {
+    const q = j * bw + i; if (seen[q] || !paper((ya + j) * r.W + x0 + i)) continue;
+    let area = 0, l = i, rr = i, t = j, z = j; seen[q] = 1; stack.push(q);
+    while (stack.length) {
+      const c = stack.pop()!, cj = (c / bw) | 0, ci = c - cj * bw; area++;
+      if (ci < l) l = ci; if (ci > rr) rr = ci; if (cj < t) t = cj; if (cj > z) z = cj;
+      for (const [di, dj] of [[ci - 1, cj], [ci + 1, cj], [ci, cj - 1], [ci, cj + 1]]) {
+        if (di < 0 || di >= bw || dj < 0 || dj >= n) continue; const d = dj * bw + di;
+        if (seen[d] || !paper((ya + dj) * r.W + x0 + di)) continue; seen[d] = 1; stack.push(d);
+      }
+    }
+    const ww = rr - l + 1, hh = z - t + 1;
+    if (ww < 0.15 * bw || (l === 0 && rr === bw - 1) || area < 0.45 * ww * hh || hh < 4) continue;
+    let dark = 0, cnt = 0;
+    for (let y = t + Math.round(0.2 * hh); y <= z - Math.round(0.2 * hh); y++) for (let x = l + Math.round(0.15 * ww); x <= rr - Math.round(0.15 * ww); x++) { cnt++; if (r.lum[(ya + y) * r.W + x0 + x] < 110) dark++; }
+    if (cnt && dark / cnt >= 0.02 && dark / cnt <= 0.35) covered += area;
+  }
+  return covered / (bw * n);
+}
+
 /** Dicky's end rules after the learned trim: speed-line bands, then frame lines, then split what is still too tall. */
 function finishBoxes(r: Raster, boxes: Box[], rp: RefineParams): Box[] {
   let out = boxes;
   if (rp.endFx) out = out.map((b) => trimEndFx(r, b, rp.endFx!));
   if (rp.endLine) out = out.map((b) => trimEndLine(r, b, rp.endLine!));
   if (rp.tallSplit) out = out.flatMap((b) => splitTall(r, b, rp.tallSplit!));
+  // nothing but a fade or a band of speed lines (no textured artwork at all): not a panel (Dicky deleted every one)
+  // (a fade with vertical speed lines has detail across but none from top to bottom: "YOUR AUNT." example)
+  if (FIX.fade) out = out.filter((b) => { const { art } = rowArt(r, b); let s = 0; for (const v of art) s += v; return s / Math.max(1, art.length) >= FADE_ART && downTexture(r, b) >= FADE_DOWN; });
   return out;
 }
 
@@ -1395,3 +1459,4 @@ export async function datasetSummary() {
 
 /** for tests only */
 export const __refineTest = { shrinkRaster, refineOne, tuneRefine, rowArt, tonesOf, trainEdges, adjustEdges, refineBoxes };
+

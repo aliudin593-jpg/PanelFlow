@@ -105,6 +105,20 @@ He has had to repeat these corrections; never ship a cutter change that breaks o
     `trimSiteMarks`, the last step of `suggestCutsLocal`: the box ends just before the tag, or becomes two boxes when that
     would cost over a quarter of the picture. A new tag design = one more entry in `MARKS` in `cutModels.ts` (`tools/cut-replay/mark.ts.txt`).
     Check with `tools/cut-replay/marks.mts` (must find nothing before Ch57) and `trim.mts` (must leave 0 tags).
+14. **13 Dec 2026 fixes (The Legendary Hero Ch1, all titles):**
+    a. SFX lettering (MURMUR/WHISPER) on one continuous picture must not split it. A frame line that only starts at a
+       box side (`lineRows`) counts only if the rest of the row is hidden by a balloon (paper-white), the line covers
+       at least 55% of the width (`SIDE_LONG`), or Dicky's seam model scores a cut there (`SIDE_SEAM`). A roof or
+       railing edge running out of the side of a picture is not a frame.
+    b. Never a chat balloon in a cut: `trimEndLine` also stops at the frame when the strip beyond it is black-and-white
+       (colour < 0.5%), the picture is coloured (> 15%), and speech balloons (`balloonShare`) cover at least 30% of that strip.
+    c. A fade or a band of vertical speed lines to plain white is not a panel: `finishBoxes` drops a box whose
+       artwork share (`rowArt`) is < 0.02 or whose top-to-bottom texture (`downTexture`) is < 2.5. On his saved pages
+       this matched 14 of the boxes he deleted and none of the boxes he kept.
+    d. A balloon inside the artwork at the top of a framed-less panel (#77 "IS SHE FROM OUR HOUSE") is NOT trimmed yet:
+       every rule tried also cut balloons he kept inside Barbarian panels. The tall-panel split point there is right.
+    Replay: `tools/cut-replay/full.mts` (all pages, per title, before/after per page). 13 Dec: 0.8030 -> 0.8066, 41 pages
+    better, 9 slightly worse (max -0.03, balloons he had kept past a frame).
 Rules 2, 5 and 6 are preferred ON in training (`refineStats.forced`, loose balloon rule up to 4% wrong drops):
 his older cuts predate some rules, so a learned 0 is only kept when the rule clearly hurts fit (> 1 point).
 Verify with a synthetic page that has each case (see `__refineTest` in cutLearning.ts) and, after install,
