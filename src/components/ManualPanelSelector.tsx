@@ -15,6 +15,8 @@ interface Rect {
 }
 
 interface ManualPanelSelectorProps {
+  /** labelled lines across the strip (0-1000), e.g. where each chapter of a batch starts */
+  marks?: { y: number; label: string }[];
   images: string[];
   initialPageIndex?: number;
   initialRects?: { pageIndex: number; rects: Rect[] }[];
@@ -56,7 +58,7 @@ export function topDownOrder(rects: { y: number; height: number }[]): number[] {
   return rows.flatMap((r) => r.sort((a, b) => a - b));
 }
 
-export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip, title }: ManualPanelSelectorProps) {
+export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip, title, marks }: ManualPanelSelectorProps) {
   const pageCount = strip ? 1 : images.length;
   const [suggestions, setSuggestions] = useState<Record<number, { source: SuggestionSource; rects: Rect[] }>>({});
   const [suggesting, setSuggesting] = useState<null | 'local-style' | 'gemini-style'>(null);
@@ -157,8 +159,9 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   };
 
   const handleNext = () => {
-    saveCurrentPageRects();
+    // on the last page nothing is stored first: if the caller keeps the cutter open, the view stays where it is
     if (currentPageIndex < pageCount - 1) {
+      saveCurrentPageRects();
       setCurrentPageIndex(currentPageIndex + 1);
     } else {
       const finalRects = allRects.filter(r => r.pageIndex !== currentPageIndex);
@@ -350,14 +353,14 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
         zoomAnchor.current = { fx: (e.clientX - r.left) / r.width, fy: (e.clientY - r.top) / r.height, cx: e.clientX, cy: e.clientY };
       }
       const factor = e.deltaY > 0 ? 0.9 : 1.1;
-      setZoom(z => Math.max(0.2, Math.min(6, z * factor)));
+      setZoom(z => Math.max(0.1, Math.min(6, z * factor)));
     };
     container.addEventListener('wheel', handleWheelNative, { passive: false });
     return () => container.removeEventListener('wheel', handleWheelNative);
   }, []);
 
   const handleZoom = (delta: number) => {
-    setZoom(prev => Math.max(0.2, Math.min(6, prev + delta)));
+    setZoom(prev => Math.max(0.1, Math.min(6, prev + delta)));
   };
 
   const resetZoom = () => {
@@ -491,6 +494,12 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
             />
             )}
             
+            {marks?.map((m) => (
+              <div key={m.label} className="absolute inset-x-0 border-t-4 border-amber-400 pointer-events-none z-20" style={{ top: `${m.y / 10}%` }}>
+                <span className="absolute left-0 top-0 max-w-full truncate bg-amber-400 text-black text-[11px] font-extrabold px-2 py-0.5">{m.label}</span>
+              </div>
+            ))}
+
             {currentPageRects.map((rect, i) => {
               const sel = selectedIndex === i;
               return (

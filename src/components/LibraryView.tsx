@@ -50,7 +50,7 @@ interface Props {
   nextChapter?: string;
   /** open a chapter's original pages straight in the cutter */
   onCutChapter?: (chapterDir: string) => void;
-  /** cut the picked chapters one after another with Gaya Saya, without opening the cutter */
+  /** open the picked chapters joined together in one cutter, pre-filled by Gaya Saya */
   onBatchCut?: (chapterDirs: string[]) => void;
   /** scroll to this chapter card as soon as it is in the list (the chapter that was just cut) */
   focusChapter?: string | null;
@@ -289,7 +289,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
           <b>{picked.length} dipilih</b>
           <button className="text-xs text-blue-300 hover:underline" onClick={() => setPicked(rows.map((f) => f.path))}>Pilih semua</button>
           <div className="ml-auto flex gap-2">
-            {onBatchCut && level === 'chapter' && <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={batchCut} title="Potong otomatis dengan Gaya Saya, chapter demi chapter. Chapter yang sudah punya panel dilewati."><Scissors className="w-4 h-4 mr-1.5" />Potong batch</Button>}
+            {onBatchCut && level === 'chapter' && <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={batchCut} title="Sambung chapter terpilih jadi satu layar potong, sudah diisi kotak Gaya Saya untuk diperiksa"><Scissors className="w-4 h-4 mr-1.5" />Potong batch</Button>}
             {onMakeVideo && <Button size="sm" className="bg-blue-600 hover:bg-blue-700 text-white" onClick={makeVideo}><Film className="w-4 h-4 mr-1.5" />Buat video</Button>}
             {level !== 'kategori' && !results && <Button size="sm" variant="outline" onClick={() => setMoving(picked)}><FolderInput className="w-4 h-4 mr-1.5" />Pindahkan</Button>}
             <Button size="sm" variant="outline" className="text-red-400 border-red-500/40 hover:bg-red-500/10" onClick={removePicked}><Trash2 className="w-4 h-4 mr-1.5" />Hapus</Button>

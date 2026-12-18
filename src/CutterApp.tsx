@@ -31,6 +31,19 @@ function nextChapterName(name: string) {
   return m[1] + String(parseInt(m[2], 10) + 1).padStart(m[2].length, '0') + m[3];
 }
 
+interface Review {
+  urls: string[];
+  layout: StripLayout;
+  chapters: { target: { chapterDir: string; panels: string; meta: { kategori: string; judul: string; chapter: string } }; first: number; count: number; suggested: Rect1000[] }[];
+  marks: { y: number; label: string }[];
+  rects: Rect1000[];
+}
+/** where a chapter's pages sit on the joined strip of a batch */
+const chapterSpan = (layout: StripLayout, ch: { first: number; count: number }) => {
+  const top = layout.pages[ch.first].top, end = layout.pages[ch.first + ch.count - 1];
+  return { top, height: end.top + end.height - top };
+};
+
 interface Pending { panels: string[]; rects: Rects; suggestions: Record<number, { source: SuggestionSource; rects: Rect1000[] }> }
 
 export default function CutterApp() {
@@ -45,6 +58,7 @@ export default function CutterApp() {
   // chapter progress badges change when a video job ends
   useEffect(() => desktop?.onAgentEvent((ev) => { if (ev.type === 'end') setLibKey((k) => k + 1); }), []);
   const [cutting, setCutting] = useState(false);
+  const [review, setReview] = useState<Review | null>(null);
   // all pages joined into one strip with no gap while cutting
   const [strip, setStrip] = useState<StripLayout | null>(null);
   // the chapter's Asli folder the pages were loaded from: saving must not copy them into it again
@@ -160,8 +174,8 @@ export default function CutterApp() {
   useEffect(() => {
     const d = (chapterDir || '').split(/[\\/]/).filter(Boolean);
     const name = [meta.chapter || (chapterDir ? d[d.length - 1] : ''), meta.judul || (chapterDir ? d[d.length - 2] : '')].filter(Boolean).join(' · ');
-    document.title = cutting && name ? `Memotong: ${name} — Panel Flow AI` : 'Panel Flow AI';
-  }, [cutting, meta, chapterDir]);
+    document.title = cutting && review ? `Memotong: batch — Panel Flow AI` : cutting && name ? `Memotong: ${name} — Panel Flow AI` : 'Panel Flow AI';
+  }, [cutting, meta, chapterDir, review]);
   // keep the save target in step
   useEffect(() => {
     if (!chapterDir) { setTarget(null); return; }
@@ -224,7 +238,7 @@ export default function CutterApp() {
   const fileRef = useRef<HTMLInputElement>(null);
   const dropRef = useRef<HTMLLabelElement>(null);
   const batchRunning = useRef(false);
-  const stopBatchBusy = () => { if (batchRunning.current) toast.info('Potong batch masih berjalan. Tunggu selesai atau klik Hentikan.'); return batchRunning.current; };
+  const stopBatchBusy = () => { if (batchRunning.current) toast.info('Potong batch sedang disiapkan. Tunggu atau klik Batalkan.'); return batchRunning.current; };
   // "+ Chapter": open the title, next chapter name is filled in, then ask for the pages
   const addChapter = async (dir: string) => {
     if (stopBatchBusy()) return;
@@ -257,62 +271,128 @@ export default function CutterApp() {
       toast.error('Gagal memuat: ' + (e?.message || e));
     } finally { setBusy(null); }
   };
-  // "Potong batch": the picked chapters, one after another, cut by Gaya Saya and saved straight away.
-  // A chapter that already has panels is never touched. Nothing is recorded for learning: nobody checked these boxes.
+  // "Potong batch": the picked chapters are joined into one long strip in one cutter, already filled
+  // with Gaya Saya boxes. Dicky scrolls through all of them, fixes what is wrong, and Selesai saves
+  // every chapter into its own folder.
   const [batch, setBatch] = useState<string | null>(null);
   const stopBatch = useRef(false);
   useEffect(() => {
-    if (!batch) return;
+    if (!review) return;
     const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
     window.addEventListener('beforeunload', h);
     return () => window.removeEventListener('beforeunload', h);
-  }, [!!batch]);
-  const autoCut = async (dir: string): Promise<number | 'ada' | 'tanpa-halaman'> => {
-    const t = await desktop!.inspectFolder(dir);
-    if (t.existing) return 'ada';
-    const urls = await desktop!.loadPages(t.pages);
-    if (!urls.length) return 'tanpa-halaman';
-    const layout = urls.length > 1 ? await stripLayout(urls) : null;
-    const perPage = [];
-    for (const u of urls) perPage.push(await suggestCutsLocal(u, t.meta.kategori, t.meta.judul));
-    const found = layout ? joinAcrossPages(layout, perPage.flatMap((rs, i) => rs.map((r) => pageBoxToStrip(layout, i, r)))) : perPage[0];
-    const panels: string[] = [];
-    for (const i of topDownOrder(found)) {
-      const c = layout ? await cropStrip(layout, found[i]) : await cropImage(urls[0], found[i]);
-      if (c) panels.push(c);
-    }
-    if (panels.length) await desktop!.saveCuts({ panelsDir: t.panels, pagesDir: null, panels, pages: [], mode: 'replace', meta: { ...t.meta, chapterDir: t.chapterDir } });
-    return panels.length;
-  };
+  }, [!!review]);
   const batchCut = async (dirs: string[]) => {
     if (!desktop || busy || !dirs.length || batchRunning.current) return;
     if (!(await saveBeforeLeaving())) return;
-    const list = [...dirs].sort(natural);
-    const skipped: string[] = [], failed: string[] = [];
-    let done = 0, total = 0, n = 0;
-    stopBatch.current = false;
     batchRunning.current = true;
-    for (const dir of list) {
-      if (stopBatch.current) break;
-      const name = dir.split(/[\\/]/).pop() || dir;
-      const label = `${++n}/${list.length} · ${name}`;
-      setBatch(label);
-      setBusy(`Memotong otomatis ${label}`);
-      document.title = `Memotong: batch ${label} — Panel Flow AI`; // keeps an update from closing the app
-      try {
-        const r = await autoCut(dir);
-        if (r === 'ada') skipped.push(`${name} (sudah ada panel)`);
-        else if (r === 'tanpa-halaman') skipped.push(`${name} (tidak ada halaman asli)`);
-        else if (!r) failed.push(`${name} (tidak ada kotak)`);
-        else { done++; total += r; setLibKey((k) => k + 1); }
-      } catch (e: any) { failed.push(`${name} (${e?.message || e})`); }
+    stopBatch.current = false;
+    try {
+      const found = [];
+      for (const dir of [...dirs].sort(natural)) found.push(await desktop.inspectFolder(dir));
+      const cut = found.filter((t) => t.existing);
+      const redo = cut.length > 0 && window.confirm(`${cut.length} chapter yang dipilih sudah punya panel:\n${cut.map((t) => `- ${t.meta.chapter} (${t.existing} panel)`).join('\n')}\n\nOK = ikutkan dan potong ulang (panel lama diganti saat Selesai)\nBatal = lewati chapter itu`);
+      const chapters: Review['chapters'] = [];
+      const urls: string[] = [];
+      let n = 0;
+      for (const t of found) {
+        n++;
+        if (stopBatch.current) return;
+        if (t.existing && !redo) continue;
+        setBusy(`Menyiapkan ${n}/${found.length} · ${t.meta.chapter}`);
+        setBatch(t.meta.chapter);
+        document.title = `Memotong: menyiapkan batch — Panel Flow AI`; // keeps an update from closing the app
+        const own = await desktop.loadPages(t.pages);
+        if (!own.length) { toast.info(`${t.meta.chapter}: tidak ada halaman asli, dilewati.`); continue; }
+        const layout = await stripLayout(own);
+        const perPage = [];
+        for (const u of own) {
+          if (stopBatch.current) return;
+          perPage.push(await suggestCutsLocal(u, t.meta.kategori, t.meta.judul));
+        }
+        const boxes = joinAcrossPages(layout, perPage.flatMap((rs, i) => rs.map((r) => pageBoxToStrip(layout, i, r))));
+        chapters.push({ target: t, first: urls.length, count: own.length, suggested: boxes });
+        urls.push(...own);
+      }
+      if (!chapters.length) { toast.info('Tidak ada chapter yang bisa dipotong.'); return; }
+      setBusy('Menyambung halaman...');
+      const layout = await stripLayout(urls);
+      const rects: Rect1000[] = [], marks: Review['marks'] = [];
+      for (const ch of chapters) {
+        const { top, height } = chapterSpan(layout, ch);
+        marks.push({ y: (top / layout.height) * 1000, label: ch.target.meta.chapter });
+        rects.push(...ch.suggested.map((r) => ({ ...r, y: ((top + (r.y / 1000) * height) / layout.height) * 1000, height: (((r.height / 1000) * height) / layout.height) * 1000 })));
+      }
+      setSelectedChapter(null);
+      setPages([]); setPagesFrom(null); setPending(null);
+      setReview({ urls, layout, chapters, marks, rects: topDownOrder(rects).map((i) => rects[i]) });
+      setCutting(true);
+    } catch (e: any) {
+      toast.error('Gagal menyiapkan batch: ' + (e?.message || e));
+    } finally {
+      batchRunning.current = false;
+      document.title = 'Panel Flow AI';
+      setBatch(null);
+      setBusy(null);
     }
-    batchRunning.current = false;
-    document.title = 'Panel Flow AI';
-    setBatch(null);
-    setBusy(null);
-    const notes = [skipped.length ? `Dilewati: ${skipped.join(', ')}` : '', failed.length ? `Gagal: ${failed.join(', ')}` : ''].filter(Boolean).join(' · ');
-    toast[failed.length ? 'error' : 'success'](`Potong batch${stopBatch.current ? ' dihentikan' : ' selesai'}: ${done} chapter, ${total} panel`, { description: notes || 'Cek hasilnya lewat Potong ulang bila perlu.', duration: 60000 });
+  };
+  const onBatchDone = async (rectsByPage: Rects) => {
+    if (!review) return;
+    const { layout, chapters, urls } = review;
+    // every box belongs to the chapter that holds most of it
+    const perChapter: Rect1000[][] = chapters.map(() => []);
+    for (const r of rectsByPage.flatMap((pg) => pg.rects)) {
+      const y = (r.y / 1000) * layout.height, h = (r.height / 1000) * layout.height;
+      let best = -1, most = 0;
+      chapters.forEach((ch, i) => {
+        const { top, height } = chapterSpan(layout, ch);
+        const o = Math.min(y + h, top + height) - Math.max(y, top);
+        if (o > most) { most = o; best = i; }
+      });
+      if (best < 0) continue;
+      const { top, height } = chapterSpan(layout, chapters[best]);
+      const a = Math.max(y, top), b = Math.min(y + h, top + height);
+      perChapter[best].push({ x: r.x, width: r.width, y: ((a - top) / height) * 1000, height: ((b - a) / height) * 1000 });
+    }
+    const count = perChapter.reduce((n, b) => n + b.length, 0);
+    const empty = chapters.filter((_, i) => !perChapter[i].length).map((ch) => ch.target.meta.chapter);
+    if (!count) { toast.error('Belum ada kotak potongan.'); return; }
+    if (!window.confirm(`Simpan ${count} panel ke ${chapters.length - empty.length} chapter?${empty.length ? `\nTanpa kotak (tidak diubah): ${empty.join(', ')}` : ''}\n\nBatal = lanjut memeriksa`)) return;
+    setCutting(false);
+    let saved = 0, last: string | null = null;
+    try {
+      for (let i = 0; i < chapters.length; i++) {
+        const ch = chapters[i], boxes = perChapter[i];
+        if (!boxes.length) continue;
+        setBusy(`Menyimpan ${i + 1}/${chapters.length} · ${ch.target.meta.chapter}`);
+        const own = urls.slice(ch.first, ch.first + ch.count);
+        const local = await stripLayout(own);
+        const panels: string[] = [];
+        for (const k of topDownOrder(boxes)) { const c = await cropStrip(local, boxes[k]); if (c) panels.push(c); }
+        await desktop!.saveCuts({ panelsDir: ch.target.panels, pagesDir: null, panels, pages: [], mode: 'replace', meta: { ...ch.target.meta, chapterDir: ch.target.chapterDir } });
+        const guess = boxesPerPage(local, ch.suggested);
+        await recordPageCuts({
+          pages: boxesPerPage(local, boxes).map((pg) => ({
+            pageIndex: pg.pageIndex, pageUrl: own[pg.pageIndex], finalRects: pg.rects,
+            suggestion: { source: 'local-style' as SuggestionSource, rects: guess[pg.pageIndex].rects },
+          })),
+          mode: 'full', category: ch.target.meta.kategori, titleName: ch.target.meta.judul, chapterName: ch.target.meta.chapter,
+        });
+        saved += panels.length; last = ch.target.chapterDir;
+      }
+      toast.success(`${saved} panel tersimpan`, { duration: 20000 });
+      setReview(null);
+      setLibKey((k) => k + 1);
+      backToChapter(last);
+      await refresh();
+    } catch (e: any) {
+      // keep the boxes: the cutter comes back exactly as Dicky left it
+      setReview({ ...review, rects: rectsByPage.flatMap((pg) => pg.rects) });
+      setCutting(true);
+      toast.error('Gagal menyimpan: ' + (e?.message || e));
+    } finally {
+      setBusy(null);
+    }
   };
   const openCutter = async (urls: string[] = pages) => {
     setBusy('Menyambung halaman...');
@@ -428,6 +508,18 @@ export default function CutterApp() {
   };
 
   if (!desktop) return <div className="p-10 text-foreground">Aplikasi ini hanya berjalan sebagai aplikasi desktop.</div>;
+
+  if (cutting && review) {
+    const first = review.chapters[0].target.meta;
+    return (
+      <div className="fixed inset-0 bg-black">
+        <Toaster position="top-center" richColors />
+        <ManualPanelSelector images={review.urls} strip={review.layout} marks={review.marks} initialRects={[{ pageIndex: 0, rects: review.rects }]} onComplete={onBatchDone}
+          onCancel={() => { if (window.confirm('Keluar dari potong batch? Semua kotak di layar ini tidak disimpan.')) { setCutting(false); setReview(null); backToChapter(review.chapters[0].target.chapterDir); } }}
+          localOnly finishLabel="Simpan semua" title={`Batch ${review.chapters.length} chapter · ${first.judul}`} />
+      </div>
+    );
+  }
 
   if (cutting) {
     // header of the cutter: which title / chapter is being cut
@@ -575,7 +667,7 @@ export default function CutterApp() {
 
           </div>
           {busy && <div className="sticky bottom-3 z-30 w-fit rounded-xl bg-background/95 border border-border px-3 py-2 text-sm text-blue-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />{busy}
-            {batch && <Button size="sm" variant="outline" onClick={() => { stopBatch.current = true; toast.info('Berhenti setelah chapter ini selesai.'); }}>Hentikan</Button>}
+            {batch && <Button size="sm" variant="outline" onClick={() => { stopBatch.current = true; toast.info('Dibatalkan.'); }}>Batalkan</Button>}
           </div>}
         </section>
 
