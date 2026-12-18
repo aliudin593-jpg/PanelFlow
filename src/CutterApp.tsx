@@ -11,6 +11,7 @@ import { stripLayout, cropStrip, boxesPerPage, pageBoxToStrip, joinAcrossPages, 
 import { desktop } from './services/desktop';
 import { recordPageCuts, suggestionWasFixed, correctionReport, getStyleProfile, suggestCutsLocal, trainCutStyle, datasetSummary, TRAIN_PAGES, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
+import { locatePanels } from './services/editPanels';
 import { LibraryView } from './components/LibraryView';
 import { VideoJob } from './components/VideoJob';
 import { VideosView } from './components/VideosView';
@@ -37,6 +38,8 @@ interface Review {
   chapters: { target: { chapterDir: string; panels: string; meta: { kategori: string; judul: string; chapter: string } }; first: number; count: number; suggested: Rect1000[] }[];
   marks: { y: number; label: string }[];
   rects: Rect1000[];
+  /** set when editing a chapter's saved panels: the panel images as they were */
+  edit?: { old: string[] };
 }
 /** where a chapter's pages sit on the joined strip of a batch */
 const chapterSpan = (layout: StripLayout, ch: { first: number; count: number }) => {
@@ -336,6 +339,34 @@ export default function CutterApp() {
       setBusy(null);
     }
   };
+  // "Edit" on a chapter card: the saved panels come back as boxes on the joined pages
+  const editChapter = async (dir: string) => {
+    if (!desktop || busy || batchRunning.current) return;
+    if (!(await saveBeforeLeaving())) return;
+    batchRunning.current = true;
+    stopBatch.current = false;
+    try {
+      setBusy('Memuat potongan...');
+      const t = await desktop.inspectFolder(dir);
+      const urls = await desktop.loadPages(t.pages), old = await desktop.loadPages(t.panels);
+      if (!urls.length || !old.length) { toast.info('Chapter ini belum punya halaman asli dan potongan.'); return; }
+      setBatch(t.meta.chapter);
+      const layout = await stripLayout(urls);
+      const { boxes, missing } = await locatePanels(layout, old, (i) => { if (stopBatch.current) throw new Error('dibatalkan'); setBusy(`Mencari posisi panel ${i + 1}/${old.length}`); });
+      if (missing.length && !window.confirm(`${missing.length} panel tidak ketemu posisinya di halaman asli (nomor ${missing.map((i) => i + 1).join(', ')}).\nKalau disimpan, panel itu hilang kecuali dikotaki lagi. Lanjut?`)) return;
+      const rects = topDownOrder(boxes).map((i) => boxes[i]);
+      setSelectedChapter(null);
+      setPages([]); setPagesFrom(null); setPending(null);
+      setReview({ urls, layout, chapters: [{ target: t, first: 0, count: urls.length, suggested: rects }], marks: [], rects, edit: { old } });
+      setCutting(true);
+    } catch (e: any) {
+      if (!stopBatch.current) toast.error('Gagal membuka potongan: ' + (e?.message || e));
+    } finally {
+      batchRunning.current = false;
+      setBatch(null);
+      setBusy(null);
+    }
+  };
   const onBatchDone = async (rectsByPage: Rects) => {
     if (!review) return;
     const { layout, chapters, urls } = review;
@@ -357,7 +388,13 @@ export default function CutterApp() {
     const count = perChapter.reduce((n, b) => n + b.length, 0);
     const empty = chapters.filter((_, i) => !perChapter[i].length).map((ch) => ch.target.meta.chapter);
     if (!count) { toast.error('Belum ada kotak potongan.'); return; }
-    if (!window.confirm(`Simpan ${count} panel ke ${chapters.length - empty.length} chapter?${empty.length ? `\nTanpa kotak (tidak diubah): ${empty.join(', ')}` : ''}\n\nBatal = lanjut memeriksa`)) return;
+    const edit = review.edit;
+    if (edit) {
+      const boxesNow = rectsByPage.flatMap((pg) => pg.rects);
+      const same = boxesNow.length === edit.old.length && JSON.stringify(boxesNow) === JSON.stringify(review.rects);
+      if (same) { toast.info('Tidak ada yang diubah.'); setCutting(false); setReview(null); backToChapter(chapters[0].target.chapterDir); return; }
+      if (!window.confirm(`Ganti ${edit.old.length} panel lama dengan ${count} panel?\nPanel lama disalin dulu ke _Arsip.${count !== edit.old.length ? '\nNomor panel berubah: naskah, suara, dan video lama chapter ini perlu dibuat ulang.' : ''}\n\nBatal = lanjut mengedit`)) return;
+    } else if (!window.confirm(`Simpan ${count} panel ke ${chapters.length - empty.length} chapter?${empty.length ? `\nTanpa kotak (tidak diubah): ${empty.join(', ')}` : ''}\n\nBatal = lanjut memeriksa`)) return;
     setCutting(false);
     let saved = 0, last: string | null = null;
     try {
@@ -369,12 +406,17 @@ export default function CutterApp() {
         const local = await stripLayout(own);
         const panels: string[] = [];
         for (const k of topDownOrder(boxes)) { const c = await cropStrip(local, boxes[k]); if (c) panels.push(c); }
+        if (edit) {
+          const m = ch.target.meta, sep = sepOf(info!.root);
+          const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+          await desktop!.saveCuts({ panelsDir: [info!.root, '_Arsip', 'Potongan-lama', m.kategori, m.judul, `${m.chapter} ${stamp}`].join(sep), pagesDir: null, panels: edit.old, pages: [], mode: 'append', meta: { ...m, chapterDir: ch.target.chapterDir } });
+        }
         await desktop!.saveCuts({ panelsDir: ch.target.panels, pagesDir: null, panels, pages: [], mode: 'replace', meta: { ...ch.target.meta, chapterDir: ch.target.chapterDir } });
         const guess = boxesPerPage(local, ch.suggested);
         await recordPageCuts({
           pages: boxesPerPage(local, boxes).map((pg) => ({
             pageIndex: pg.pageIndex, pageUrl: own[pg.pageIndex], finalRects: pg.rects,
-            suggestion: { source: 'local-style' as SuggestionSource, rects: guess[pg.pageIndex].rects },
+            suggestion: edit ? null : { source: 'local-style' as SuggestionSource, rects: guess[pg.pageIndex].rects },
           })),
           mode: 'full', category: ch.target.meta.kategori, titleName: ch.target.meta.judul, chapterName: ch.target.meta.chapter,
         });
@@ -515,8 +557,8 @@ export default function CutterApp() {
       <div className="fixed inset-0 bg-black">
         <Toaster position="top-center" richColors />
         <ManualPanelSelector images={review.urls} strip={review.layout} marks={review.marks} initialRects={[{ pageIndex: 0, rects: review.rects }]} onComplete={onBatchDone}
-          onCancel={() => { if (window.confirm('Keluar dari potong batch? Semua kotak di layar ini tidak disimpan.')) { setCutting(false); setReview(null); backToChapter(review.chapters[0].target.chapterDir); } }}
-          localOnly finishLabel="Simpan semua" title={`Batch ${review.chapters.length} chapter · ${first.judul}`} />
+          onCancel={() => { if (window.confirm(review.edit ? 'Keluar tanpa menyimpan perubahan?' : 'Keluar dari potong batch? Semua kotak di layar ini tidak disimpan.')) { setCutting(false); setReview(null); backToChapter(review.chapters[0].target.chapterDir); } }}
+          localOnly finishLabel={review.edit ? 'Simpan' : 'Simpan semua'} title={review.edit ? `Edit · ${first.chapter} · ${first.judul}` : `Batch ${review.chapters.length} chapter · ${first.judul}`} />
       </div>
     );
   }
@@ -562,7 +604,7 @@ export default function CutterApp() {
           <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
           {page === 'videos' && <VideosView />}
           <div className={page === 'videos' ? 'hidden' : 'space-y-5'}>
-          {libDir && <LibraryView focusChapter={focusChapter} onFocused={() => setFocusChapter(null)} dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} onCutChapter={cutChapter} onBatchCut={batchCut} nextChapter={selectedChapter ? undefined : chapterName} />}
+          {libDir && <LibraryView focusChapter={focusChapter} onFocused={() => setFocusChapter(null)} dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} onCutChapter={cutChapter} onBatchCut={batchCut} onEditChapter={editChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
 
           {titleDir ? (
             <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">

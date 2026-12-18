@@ -52,6 +52,8 @@ interface Props {
   onCutChapter?: (chapterDir: string) => void;
   /** open the picked chapters joined together in one cutter, pre-filled by Gaya Saya */
   onBatchCut?: (chapterDirs: string[]) => void;
+  /** reopen a chapter's saved panels as boxes, to fix them */
+  onEditChapter?: (chapterDir: string) => void;
   /** scroll to this chapter card as soon as it is in the list (the chapter that was just cut) */
   focusChapter?: string | null;
   onFocused?: () => void;
@@ -102,7 +104,7 @@ function Thumb({ dir, tall, box }: { dir: string; tall?: boolean; box?: string }
   );
 }
 
-export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onSelectChapter, onListing, onMakeVideo, onAddChapter, nextChapter, onCutChapter, onBatchCut, focusChapter, onFocused }: Props) {
+export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onSelectChapter, onListing, onMakeVideo, onAddChapter, nextChapter, onCutChapter, onBatchCut, onEditChapter, focusChapter, onFocused }: Props) {
   const [list, setList] = useState<ExplorerListing | null>(null);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
@@ -217,9 +219,13 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
     <button onClick={(e) => { e.stopPropagation(); onAddChapter(f.path); }} title="Masuk ke judul ini dan tambah chapter baru"
       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-bold normal-case tracking-normal hover:bg-blue-700"><Plus className="w-3 h-3" />Chapter</button>
   ) : null;
+  const editPill = (f: ExplorerFolder) => onEditChapter && f.panels > 0 ? (
+    <button onClick={(e) => { e.stopPropagation(); onEditChapter(f.path); }} title="Buka potongan yang sudah disimpan: geser, hapus, atau tambah kotak"
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold normal-case tracking-normal bg-emerald-600 text-white hover:bg-emerald-700"><Pencil className="w-3 h-3" />Edit</button>
+  ) : null;
   const cutPill = (f: ExplorerFolder) => f.isChapter && onCutChapter && f.pages > 0 ? (
-    <button onClick={(e) => { e.stopPropagation(); onCutChapter(f.path); }} title={f.panels ? 'Buka halaman asli di pemotong (potong ulang / tambah)' : 'Buka halaman asli di pemotong'}
-      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold normal-case tracking-normal ${f.panels ? 'bg-foreground/10 text-foreground/70 hover:bg-blue-600 hover:text-white' : 'bg-blue-600 text-white hover:bg-blue-700'}`}><Scissors className="w-3 h-3" />{f.panels ? 'Potong ulang' : 'Potong'}</button>
+    <span className="inline-flex gap-1">{editPill(f)}<button onClick={(e) => { e.stopPropagation(); onCutChapter(f.path); }} title={f.panels ? 'Buka halaman asli di pemotong (potong ulang / tambah)' : 'Buka halaman asli di pemotong'}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold normal-case tracking-normal ${f.panels ? 'bg-foreground/10 text-foreground/70 hover:bg-blue-600 hover:text-white' : 'bg-blue-600 text-white hover:bg-blue-700'}`}><Scissors className="w-3 h-3" />{f.panels ? 'Potong ulang' : 'Potong'}</button></span>
   ) : null;
   const tools = (f: ExplorerFolder, inline = false) => (
     <div className={`${inline ? 'absolute inset-y-0 right-0 items-center' : 'absolute top-2 right-2'} z-10 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity`} onClick={(e) => e.stopPropagation()}>
