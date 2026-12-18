@@ -5,9 +5,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast, Toaster } from 'sonner';
 import { Scissors, FolderOpen, Upload, Brain, Save, Loader2, FolderInput, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { ManualPanelSelector } from './components/ManualPanelSelector';
+import { ManualPanelSelector, topDownOrder } from './components/ManualPanelSelector';
 import { cropImage, fileToBase64, pdfToImages } from './services/imageProcessing';
-import { stripLayout, cropStrip, boxesPerPage, type StripLayout } from './services/stitch';
+import { stripLayout, cropStrip, boxesPerPage, pageBoxToStrip, joinAcrossPages, type StripLayout } from './services/stitch';
 import { desktop } from './services/desktop';
 import { recordPageCuts, suggestionWasFixed, correctionReport, getStyleProfile, suggestCutsLocal, trainCutStyle, datasetSummary, TRAIN_PAGES, type SuggestionSource, type Rect1000 } from './services/cutLearning';
 import { learnFromFolders } from './services/folderLearning';
@@ -223,8 +223,11 @@ export default function CutterApp() {
 
   const fileRef = useRef<HTMLInputElement>(null);
   const dropRef = useRef<HTMLLabelElement>(null);
+  const batchRunning = useRef(false);
+  const stopBatchBusy = () => { if (batchRunning.current) toast.info('Potong batch masih berjalan. Tunggu selesai atau klik Hentikan.'); return batchRunning.current; };
   // "+ Chapter": open the title, next chapter name is filled in, then ask for the pages
   const addChapter = async (dir: string) => {
+    if (stopBatchBusy()) return;
     if (!(await saveBeforeLeaving())) return;
     setSelectedChapter(null);
     setPage('lib');
@@ -235,6 +238,7 @@ export default function CutterApp() {
   // "Potong" on a chapter card / double-click: its original pages go straight into the cutter
   const cutChapter = async (dir: string) => {
     if (!desktop) return;
+    if (stopBatchBusy()) return;
     if (!(await saveBeforeLeaving())) return;
     setBusy('Memuat halaman...');
     try {
@@ -252,6 +256,63 @@ export default function CutterApp() {
     } catch (e: any) {
       toast.error('Gagal memuat: ' + (e?.message || e));
     } finally { setBusy(null); }
+  };
+  // "Potong batch": the picked chapters, one after another, cut by Gaya Saya and saved straight away.
+  // A chapter that already has panels is never touched. Nothing is recorded for learning: nobody checked these boxes.
+  const [batch, setBatch] = useState<string | null>(null);
+  const stopBatch = useRef(false);
+  useEffect(() => {
+    if (!batch) return;
+    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [!!batch]);
+  const autoCut = async (dir: string): Promise<number | 'ada' | 'tanpa-halaman'> => {
+    const t = await desktop!.inspectFolder(dir);
+    if (t.existing) return 'ada';
+    const urls = await desktop!.loadPages(t.pages);
+    if (!urls.length) return 'tanpa-halaman';
+    const layout = urls.length > 1 ? await stripLayout(urls) : null;
+    const perPage = [];
+    for (const u of urls) perPage.push(await suggestCutsLocal(u, t.meta.kategori, t.meta.judul));
+    const found = layout ? joinAcrossPages(layout, perPage.flatMap((rs, i) => rs.map((r) => pageBoxToStrip(layout, i, r)))) : perPage[0];
+    const panels: string[] = [];
+    for (const i of topDownOrder(found)) {
+      const c = layout ? await cropStrip(layout, found[i]) : await cropImage(urls[0], found[i]);
+      if (c) panels.push(c);
+    }
+    if (panels.length) await desktop!.saveCuts({ panelsDir: t.panels, pagesDir: null, panels, pages: [], mode: 'replace', meta: { ...t.meta, chapterDir: t.chapterDir } });
+    return panels.length;
+  };
+  const batchCut = async (dirs: string[]) => {
+    if (!desktop || busy || !dirs.length || batchRunning.current) return;
+    if (!(await saveBeforeLeaving())) return;
+    const list = [...dirs].sort(natural);
+    const skipped: string[] = [], failed: string[] = [];
+    let done = 0, total = 0, n = 0;
+    stopBatch.current = false;
+    batchRunning.current = true;
+    for (const dir of list) {
+      if (stopBatch.current) break;
+      const name = dir.split(/[\\/]/).pop() || dir;
+      const label = `${++n}/${list.length} · ${name}`;
+      setBatch(label);
+      setBusy(`Memotong otomatis ${label}`);
+      document.title = `Memotong: batch ${label} — Panel Flow AI`; // keeps an update from closing the app
+      try {
+        const r = await autoCut(dir);
+        if (r === 'ada') skipped.push(`${name} (sudah ada panel)`);
+        else if (r === 'tanpa-halaman') skipped.push(`${name} (tidak ada halaman asli)`);
+        else if (!r) failed.push(`${name} (tidak ada kotak)`);
+        else { done++; total += r; setLibKey((k) => k + 1); }
+      } catch (e: any) { failed.push(`${name} (${e?.message || e})`); }
+    }
+    batchRunning.current = false;
+    document.title = 'Panel Flow AI';
+    setBatch(null);
+    setBusy(null);
+    const notes = [skipped.length ? `Dilewati: ${skipped.join(', ')}` : '', failed.length ? `Gagal: ${failed.join(', ')}` : ''].filter(Boolean).join(' · ');
+    toast[failed.length ? 'error' : 'success'](`Potong batch${stopBatch.current ? ' dihentikan' : ' selesai'}: ${done} chapter, ${total} panel`, { description: notes || 'Cek hasilnya lewat Potong ulang bila perlu.', duration: 60000 });
   };
   const openCutter = async (urls: string[] = pages) => {
     setBusy('Menyambung halaman...');
@@ -409,7 +470,7 @@ export default function CutterApp() {
           <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
           {page === 'videos' && <VideosView />}
           <div className={page === 'videos' ? 'hidden' : 'space-y-5'}>
-          {libDir && <LibraryView focusChapter={focusChapter} onFocused={() => setFocusChapter(null)} dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} onCutChapter={cutChapter} nextChapter={selectedChapter ? undefined : chapterName} />}
+          {libDir && <LibraryView focusChapter={focusChapter} onFocused={() => setFocusChapter(null)} dir={libDir} onDirChange={(d) => { setLibDir(d); }} refreshKey={libKey} selectedChapter={selectedChapter} onSelectChapter={setSelectedChapter} onListing={setListing} onMakeVideo={setVideoReq} onAddChapter={addChapter} onCutChapter={cutChapter} onBatchCut={batchCut} nextChapter={selectedChapter ? undefined : chapterName} />}
 
           {titleDir ? (
             <div className="flex flex-wrap items-center gap-2 text-sm rounded-2xl border border-border/60 bg-foreground/[0.03] px-4 py-3">
@@ -513,7 +574,9 @@ export default function CutterApp() {
           </label>
 
           </div>
-          {busy && <div className="text-sm text-blue-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />{busy}</div>}
+          {busy && <div className="sticky bottom-3 z-30 w-fit rounded-xl bg-background/95 border border-border px-3 py-2 text-sm text-blue-400 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />{busy}
+            {batch && <Button size="sm" variant="outline" onClick={() => { stopBatch.current = true; toast.info('Berhenti setelah chapter ini selesai.'); }}>Hentikan</Button>}
+          </div>}
         </section>
 
         {showSide && <aside className="space-y-3 text-[13px]">
