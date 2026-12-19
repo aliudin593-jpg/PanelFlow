@@ -35,11 +35,12 @@ function nextChapterName(name: string) {
 interface Review {
   urls: string[];
   layout: StripLayout;
-  chapters: { target: { chapterDir: string; panels: string; meta: { kategori: string; judul: string; chapter: string } }; first: number; count: number; suggested: Rect1000[] }[];
+  chapters: { target: { chapterDir: string; panels: string; existing: number; meta: { kategori: string; judul: string; chapter: string } }; first: number; count: number; suggested: Rect1000[] }[];
   marks: { y: number; label: string }[];
   rects: Rect1000[];
-  /** set when editing a chapter's saved panels: the panel images as they were */
-  edit?: { old: string[] };
+  /** set when editing a chapter's saved panels: the images as they were, where each one sits (`at` = box per
+   *  panel number) and the ones that are not on the pages, which stay after the panel they followed */
+  edit?: { old: string[]; at: { index: number; box: Rect1000 }[]; missing: number[] };
 }
 /** where a chapter's pages sit on the joined strip of a batch */
 const chapterSpan = (layout: StripLayout, ch: { first: number; count: number }) => {
@@ -177,7 +178,7 @@ export default function CutterApp() {
   useEffect(() => {
     const d = (chapterDir || '').split(/[\\/]/).filter(Boolean);
     const name = [meta.chapter || (chapterDir ? d[d.length - 1] : ''), meta.judul || (chapterDir ? d[d.length - 2] : '')].filter(Boolean).join(' · ');
-    document.title = cutting && review ? `Memotong: batch — Panel Flow AI` : cutting && name ? `Memotong: ${name} — Panel Flow AI` : 'Panel Flow AI';
+    document.title = review ? `Memotong: ${review.edit ? `edit ${review.chapters[0].target.meta.chapter}` : "batch"} — Panel Flow AI` : cutting && name ? `Memotong: ${name} — Panel Flow AI` : 'Panel Flow AI';
   }, [cutting, meta, chapterDir, review]);
   // keep the save target in step
   useEffect(() => {
@@ -294,7 +295,7 @@ export default function CutterApp() {
       const found = [];
       for (const dir of [...dirs].sort(natural)) found.push(await desktop.inspectFolder(dir));
       const cut = found.filter((t) => t.existing);
-      const redo = cut.length > 0 && window.confirm(`${cut.length} chapter yang dipilih sudah punya panel:\n${cut.map((t) => `- ${t.meta.chapter} (${t.existing} panel)`).join('\n')}\n\nOK = ikutkan dan potong ulang (panel lama diganti saat Selesai)\nBatal = lewati chapter itu`);
+      const redo = cut.length > 0 && window.confirm(`${cut.length} chapter yang dipilih sudah punya panel:\n${cut.map((t) => `- ${t.meta.chapter} (${t.existing} panel)`).join('\n')}\n\nOK = ikutkan dan potong ulang (panel lama disalin ke _Arsip lalu diganti saat Simpan semua)\nBatal = lewati chapter itu`);
       const chapters: Review['chapters'] = [];
       const urls: string[] = [];
       let n = 0;
@@ -352,17 +353,22 @@ export default function CutterApp() {
       if (!urls.length || !old.length) { toast.info('Chapter ini belum punya halaman asli dan potongan.'); return; }
       setBatch(t.meta.chapter);
       const layout = await stripLayout(urls);
-      const { boxes, missing } = await locatePanels(layout, old, (i) => { if (stopBatch.current) throw new Error('dibatalkan'); setBusy(`Mencari posisi panel ${i + 1}/${old.length}`); });
-      if (missing.length && !window.confirm(`${missing.length} panel tidak ketemu posisinya di halaman asli (nomor ${missing.map((i) => i + 1).join(', ')}).\nKalau disimpan, panel itu hilang kecuali dikotaki lagi. Lanjut?`)) return;
+      document.title = 'Memotong: membuka potongan — Panel Flow AI'; // keeps an update from closing the app
+      const { found, missing } = await locatePanels(layout, old, (i) => { if (stopBatch.current) throw new Error('dibatalkan'); setBusy(`Mencari posisi panel ${i + 1}/${old.length}`); });
+      if (stopBatch.current) return;
+      if (!found.length) { toast.error('Potongan chapter ini tidak cocok dengan halaman aslinya, jadi tidak bisa diedit. Pakai Potong ulang.', { duration: 15000 }); return; }
+      if (missing.length) toast.info(`${missing.length} panel tidak ada di halaman asli (nomor ${missing.map((i) => i + 1).join(', ')}). Panel itu tidak terlihat di sini, tapi tetap disimpan.`, { duration: 15000 });
+      const boxes = found.map((p) => p.box);
       const rects = topDownOrder(boxes).map((i) => boxes[i]);
       setSelectedChapter(null);
       setPages([]); setPagesFrom(null); setPending(null);
-      setReview({ urls, layout, chapters: [{ target: t, first: 0, count: urls.length, suggested: rects }], marks: [], rects, edit: { old } });
+      setReview({ urls, layout, chapters: [{ target: t, first: 0, count: urls.length, suggested: rects }], marks: [], rects, edit: { old, at: found, missing } });
       setCutting(true);
     } catch (e: any) {
       if (!stopBatch.current) toast.error('Gagal membuka potongan: ' + (e?.message || e));
     } finally {
       batchRunning.current = false;
+      document.title = 'Panel Flow AI';
       setBatch(null);
       setBusy(null);
     }
@@ -391,9 +397,10 @@ export default function CutterApp() {
     const edit = review.edit;
     if (edit) {
       const boxesNow = rectsByPage.flatMap((pg) => pg.rects);
-      const same = boxesNow.length === edit.old.length && JSON.stringify(boxesNow) === JSON.stringify(review.rects);
+      const same = JSON.stringify(boxesNow) === JSON.stringify(review.rects);
       if (same) { toast.info('Tidak ada yang diubah.'); setCutting(false); setReview(null); backToChapter(chapters[0].target.chapterDir); return; }
-      if (!window.confirm(`Ganti ${edit.old.length} panel lama dengan ${count} panel?\nPanel lama disalin dulu ke _Arsip.${count !== edit.old.length ? '\nNomor panel berubah: naskah, suara, dan video lama chapter ini perlu dibuat ulang.' : ''}\n\nBatal = lanjut mengedit`)) return;
+      const total = count + edit.missing.length;
+      if (!window.confirm(`Ganti ${edit.old.length} panel lama dengan ${total} panel?\nPanel lama disalin dulu ke _Arsip.${total !== edit.old.length ? '\nNomor panel berubah: naskah, suara, dan video lama chapter ini perlu dibuat ulang.' : ''}\n\nBatal = lanjut mengedit`)) return;
     } else if (!window.confirm(`Simpan ${count} panel ke ${chapters.length - empty.length} chapter?${empty.length ? `\nTanpa kotak (tidak diubah): ${empty.join(', ')}` : ''}\n\nBatal = lanjut memeriksa`)) return;
     setCutting(false);
     let saved = 0, last: string | null = null;
@@ -404,12 +411,30 @@ export default function CutterApp() {
         setBusy(`Menyimpan ${i + 1}/${chapters.length} · ${ch.target.meta.chapter}`);
         const own = urls.slice(ch.first, ch.first + ch.count);
         const local = await stripLayout(own);
-        const panels: string[] = [];
-        for (const k of topDownOrder(boxes)) { const c = await cropStrip(local, boxes[k]); if (c) panels.push(c); }
+        let panels: string[] = [];
         if (edit) {
+          // a box that was not touched keeps its original image, byte for byte
+          const near = (p: number, q: number, size: number) => Math.abs(p - q) * size < 500; // less than half a pixel
+          const same = (p: Rect1000, q: Rect1000) => near(p.x, q.x, local.width) && near(p.width, q.width, local.width) && near(p.y, q.y, local.height) && near(p.height, q.height, local.height);
+          const out: { from: number | null; url: string }[] = [];
+          for (const k of topDownOrder(boxes)) {
+            const was = edit.at.find((o) => same(o.box, boxes[k]) && !out.some((x) => x.from === o.index));
+            const url = was ? edit.old[was.index] : await cropStrip(local, boxes[k]);
+            if (url) out.push({ from: was ? was.index : null, url });
+          }
+          for (const m of edit.missing) {
+            let after = -1;
+            out.forEach((x, j) => { if (x.from !== null && x.from < m) after = j; });
+            out.splice(after + 1, 0, { from: m, url: edit.old[m] });
+          }
+          panels = out.map((x) => x.url);
+        } else for (const k of topDownOrder(boxes)) { const c = await cropStrip(local, boxes[k]); if (c) panels.push(c); }
+        // panels that are about to be replaced are copied to _Arsip first
+        const old = edit ? edit.old : ch.target.existing ? await desktop!.loadPages(ch.target.panels) : [];
+        if (old.length) {
           const m = ch.target.meta, sep = sepOf(info!.root);
           const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-          await desktop!.saveCuts({ panelsDir: [info!.root, '_Arsip', 'Potongan-lama', m.kategori, m.judul, `${m.chapter} ${stamp}`].join(sep), pagesDir: null, panels: edit.old, pages: [], mode: 'append', meta: { ...m, chapterDir: ch.target.chapterDir } });
+          await desktop!.saveCuts({ panelsDir: [info!.root, '_Arsip', 'Potongan-lama', m.kategori, m.judul, `${m.chapter} ${stamp}`].join(sep), pagesDir: null, panels: old, pages: [], mode: 'append', meta: { ...m, chapterDir: ch.target.chapterDir } });
         }
         await desktop!.saveCuts({ panelsDir: ch.target.panels, pagesDir: null, panels, pages: [], mode: 'replace', meta: { ...ch.target.meta, chapterDir: ch.target.chapterDir } });
         const guess = boxesPerPage(local, ch.suggested);
