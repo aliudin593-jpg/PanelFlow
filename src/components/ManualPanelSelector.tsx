@@ -35,6 +35,8 @@ interface ManualPanelSelectorProps {
   title?: string;
   /** all pages as one long strip with no gap (boxes are in 0-1000 of the whole strip, returned as page 0) */
   strip?: StripLayout;
+  /** the boxes after every change (for autosave) */
+  onChange?: (rects: Rect[]) => void;
 }
 
 
@@ -58,7 +60,7 @@ export function topDownOrder(rects: { y: number; height: number }[]): number[] {
   return rows.flatMap((r) => r.sort((a, b) => a - b));
 }
 
-export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip, title, marks }: ManualPanelSelectorProps) {
+export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip, title, marks, onChange }: ManualPanelSelectorProps) {
   const pageCount = strip ? 1 : images.length;
   const [suggestions, setSuggestions] = useState<Record<number, { source: SuggestionSource; rects: Rect[] }>>({});
   const [suggesting, setSuggesting] = useState<null | 'local-style' | 'gemini-style'>(null);
@@ -138,6 +140,27 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
     : Math.min(availW, availH / ratio);
   const dispW = Math.round(baseW * zoom);
   const dispH = Math.round(dispW * ratio);
+
+  // a batch has hundreds of long pages: only those near the screen get an image
+  const [near, setNear] = useState<[number, number]>([0, 0]);
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el || !strip) return;
+    const look = () => {
+      const k = dispH / strip.height, from = el.scrollTop - PAD_TOP - el.clientHeight * 1.5, to = el.scrollTop - PAD_TOP + el.clientHeight * 2.5;
+      let a = strip.pages.findIndex((p) => (p.top + p.height) * k > from), b = a;
+      if (a < 0) a = b = strip.pages.length - 1;
+      while (b + 1 < strip.pages.length && strip.pages[b + 1].top * k < to) b++;
+      setNear((n) => (n[0] === a && n[1] === b ? n : [a, b]));
+    };
+    look();
+    el.addEventListener('scroll', look, { passive: true });
+    return () => el.removeEventListener('scroll', look);
+  }, [strip, dispH, viewport]);
+
+  // the first run still has the empty list from before the boxes were filled in
+  const changes = useRef(0);
+  useEffect(() => { if (changes.current++) onChange?.(currentPageRects); }, [currentPageRects]);
 
   // keep the point under the mouse fixed when zooming with Ctrl + wheel
   useLayoutEffect(() => {
@@ -479,8 +502,8 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
           >
             {strip ? (
               <div ref={(el) => { imgRef.current = el; }} className="pointer-events-none w-full h-full flex flex-col">
-                {strip.pages.map((p, i) => (
-                  <img key={i} src={p.url} draggable={false} className="block w-full shrink-0" style={{ height: `${(p.height / strip.height) * 100}%` }} alt="" />
+                {strip.pages.map((p, i) => i < near[0] || i > near[1] ? <div key={i} className="shrink-0" style={{ height: `${(p.height / strip.height) * 100}%` }} /> : (
+                  <img key={i} decoding="async" src={p.url} draggable={false} className="block w-full shrink-0" style={{ height: `${(p.height / strip.height) * 100}%` }} alt="" />
                 ))}
               </div>
             ) : (

@@ -111,6 +111,16 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.setMenuBarVisibility(false);
+  // the page itself died (usually: out of memory). Without this the window stays empty until it is closed by hand.
+  const died = [];
+  win.webContents.on('render-process-gone', (_e, d) => {
+    if (d.reason === 'clean-exit') return;
+    try { fs.appendFileSync(path.join(app.getPath('userData'), 'mati.log'), `${new Date().toISOString()} ${d.reason} ${d.exitCode} ${win.getTitle()}\n`); } catch { /* ignore */ }
+    const now = Date.now();
+    while (died.length && now - died[0] > 120000) died.shift();
+    died.push(now);
+    if (died.length <= 3) setTimeout(() => { if (!win.isDestroyed()) win.webContents.reload(); }, 500);
+  });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   if (isDev) win.loadURL(process.env.VITE_DEV_SERVER_URL);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
@@ -622,8 +632,8 @@ function registerIpc() {
     return { panels, pages: path.join(chapterDir, ASLI), existing: images(panels).length };
   });
   /** Load the original pages already saved for a chapter (to re-cut it). */
-  ipcMain.handle('cutter:loadPages', (_e, dir) => {
-    return images(dir).map((f) => {
+  ipcMain.handle('cutter:loadPages', (_e, dir, from = 0, count = Infinity) => {
+    return images(dir).slice(from, from + count).map((f) => {
       const ext = path.extname(f).slice(1).toLowerCase();
       return `data:${ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/' + ext};base64,${fs.readFileSync(path.join(dir, f)).toString('base64')}`;
     });
@@ -633,7 +643,37 @@ function registerIpc() {
    * original pages as page-01.png ... mode 'replace' clears our numbered files
    * first; 'append' continues the numbering after what is already there.
    */
+  // images arrive one by one (see src/services/bigFiles.ts) and wait here until the save names them
+  const stageDir = () => path.join(datasetDir(), 'sementara');
+  const staged = new Map();
+  try { fs.rmSync(stageDir(), { recursive: true, force: true }); } catch { /* ignore */ }
+  let stageNo = 0;
+  ipcMain.handle('cutter:stage', (_e, url) => {
+    const p = parseDataUrl(url);
+    if (!p) throw new Error('gambar tidak terbaca');
+    fs.mkdirSync(stageDir(), { recursive: true });
+    const key = `simpan:${++stageNo}`, file = path.join(stageDir(), `${stageNo}.${p.ext}`);
+    fs.writeFileSync(file, p.buf);
+    staged.set(key, { file, ext: p.ext });
+    return key;
+  });
+  const imageExt = (u) => staged.get(u)?.ext || parseDataUrl(u)?.ext;
+  const putImage = (u, dst) => {
+    const s = staged.get(u);
+    if (!s) { fs.writeFileSync(dst, parseDataUrl(u).buf); return; }
+    try { fs.renameSync(s.file, dst); } catch { fs.copyFileSync(s.file, dst); fs.rmSync(s.file, { force: true }); }
+    staged.delete(u);
+  };
+  ipcMain.handle('cutter:archive', (_e, { from, to }) => {
+    const list = images(from);
+    if (!list.length) return 0;
+    fs.mkdirSync(to, { recursive: true });
+    for (const f of list) fs.copyFileSync(path.join(from, f), path.join(to, f));
+    return list.length;
+  });
   ipcMain.handle('cutter:save', (_e, { panelsDir, pagesDir, panels, pages, mode, meta }) => {
+    // checked before the old panels are cleared
+    if ([...panels, ...(pages || [])].some((u) => !imageExt(u))) throw new Error('ada gambar yang belum diterima, panel lama tidak diubah');
     fs.mkdirSync(panelsDir, { recursive: true });
     try { writeSettings({ ...readSettings(), lastSaveDir: path.basename(panelsDir) === POT ? path.dirname(panelsDir) : panelsDir }); } catch { /* ignore */ }
     const numbered = /^\d+\.(png|jpe?g|webp)$/i;
@@ -643,10 +683,8 @@ function registerIpc() {
     const width = Math.max(2, String(start + panels.length).length);
     const written = [];
     panels.forEach((url, i) => {
-      const p = parseDataUrl(url);
-      if (!p) return;
-      const f = path.join(panelsDir, `${String(start + i + 1).padStart(width, '0')}.${p.ext}`);
-      fs.writeFileSync(f, p.buf);
+      const f = path.join(panelsDir, `${String(start + i + 1).padStart(width, '0')}.${imageExt(url)}`);
+      putImage(url, f);
       written.push(f);
     });
     if (pagesDir && pages?.length) {
@@ -654,12 +692,26 @@ function registerIpc() {
       const pageStart = mode === 'append' ? images(pagesDir).filter((f) => /^page-\d+/i.test(f)).length : 0;
       if (mode !== 'append') for (const f of images(pagesDir)) if (/^page-\d+\./i.test(f)) fs.rmSync(path.join(pagesDir, f));
       pages.forEach((url, i) => {
-        const p = parseDataUrl(url);
-        if (p) fs.writeFileSync(path.join(pagesDir, `page-${String(pageStart + i + 1).padStart(2, '0')}.${p.ext}`), p.buf);
+        putImage(url, path.join(pagesDir, `page-${String(pageStart + i + 1).padStart(2, '0')}.${imageExt(url)}`));
       });
     }
     writeSettings({ ...readSettings(), last: { panelsDir, ...meta } });
     return { written: written.length, panelsDir };
+  });
+  // boxes of an unfinished batch: written while Dicky works, so a crash does not lose them
+  const draftFile = () => path.join(datasetDir(), 'batch-belum-selesai.json');
+  ipcMain.handle('draft:save', (_e, draft, fresh) => {
+    const f = draftFile();
+    const old = path.join(datasetDir(), 'batch-sebelumnya.json');
+    if (!draft) { if (fs.existsSync(f)) fs.renameSync(f, old); return true; }
+    fs.mkdirSync(datasetDir(), { recursive: true });
+    if (fresh && fs.existsSync(f)) fs.renameSync(f, old);
+    fs.writeFileSync(f + '.tmp', JSON.stringify(draft));
+    fs.renameSync(f + '.tmp', f);
+    return true;
+  });
+  ipcMain.handle('draft:get', () => {
+    try { const d = JSON.parse(fs.readFileSync(draftFile(), 'utf8')); return d?.v === 1 && d.chapters?.length ? d : null; } catch { return null; }
   });
   ipcMain.handle('cutter:open', (_e, dir) => { fs.mkdirSync(dir, { recursive: true }); return shell.openPath(dir); });
 

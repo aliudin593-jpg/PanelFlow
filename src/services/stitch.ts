@@ -27,7 +27,20 @@ export async function stripLayout(urls: string[]): Promise<StripLayout> {
   return { width, height: top, pages };
 }
 
-/** Cut one box out of the strip (it may cover several pages). */
+// A 900x16000 page is 57 MB once decoded. Loading it again for every panel filled the memory of a
+// long batch until the window died, so a page is decoded once and freed as soon as the cuts move on.
+const open = new Map<string, Promise<ImageBitmap>>();
+const closePage = (url: string) => { const b = open.get(url); open.delete(url); b?.then((x) => x.close(), () => {}); };
+/** Free the decoded pages kept by cropStrip. */
+export const freePages = () => { for (const u of [...open.keys()]) closePage(u); };
+function pageBitmap(url: string, keep: Set<string>): Promise<ImageBitmap> {
+  for (const u of [...open.keys()]) if (!keep.has(u)) closePage(u);
+  let b = open.get(url);
+  if (!b) { b = load(url).then((img) => createImageBitmap(img)); open.set(url, b); b.catch(() => open.delete(url)); }
+  return b;
+}
+
+/** Cut one box out of the strip (it may cover several pages). Call freePages() after the last one. */
 export async function cropStrip(layout: StripLayout, box: Box): Promise<string | null> {
   const x = (box.x / 1000) * layout.width, y = (box.y / 1000) * layout.height;
   const w = (box.width / 1000) * layout.width, h = (box.height / 1000) * layout.height;
@@ -37,14 +50,17 @@ export async function cropStrip(layout: StripLayout, box: Box): Promise<string |
   canvas.height = Math.round(h);
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
-  for (const p of layout.pages) {
+  const used = layout.pages.filter((p) => Math.min(y + h, p.top + p.height) > Math.max(y, p.top));
+  const keep = new Set(used.map((p) => p.url));
+  for (const p of used) {
     const a = Math.max(y, p.top), b = Math.min(y + h, p.top + p.height);
-    if (b <= a) continue;
-    const img = await load(p.url);
+    const img = await pageBitmap(p.url, keep);
     const s = p.w / layout.width; // strip px -> page px
     ctx.drawImage(img, x * s, (a - p.top) * s, w * s, (b - a) * s, 0, Math.round(a - y), canvas.width, Math.round(b - a));
   }
-  return canvas.toDataURL('image/png');
+  const url = canvas.toDataURL('image/png');
+  canvas.width = canvas.height = 0; // give its memory back now, not at the next clean-up
+  return url;
 }
 
 /**
