@@ -202,9 +202,12 @@ function registerIpc() {
     const full = path.join(dir, name);
     const panels = images(path.join(full, POT)).length;
     const pages = images(path.join(full, ASLI)).length;
-    const sub = subdirs(full).filter((n) => !isHelper(n)).length;
+    const kids = subdirs(full).filter((n) => !isHelper(n));
+    const sub = kids.length;
     const isChapter = fs.existsSync(path.join(full, POT)) || fs.existsSync(path.join(full, ASLI));
-    return { name, path: full, isChapter, panels, pages, sub, ...(isChapter ? chapterStatus(full, panels) : {}) };
+    // a title: how many of its chapters already have cut panels (shown as "56/80 terpotong")
+    const cut = isChapter ? undefined : kids.filter((k) => { try { return fs.readdirSync(path.join(full, k, POT)).some((f) => IMG.test(f)); } catch { return false; } }).length;
+    return { name, path: full, isChapter, panels, pages, sub, cut, ...(isChapter ? chapterStatus(full, panels) : {}) };
   };
   ipcMain.handle('explorer:list', (_e, dir) => {
     const base = panelsRoot();

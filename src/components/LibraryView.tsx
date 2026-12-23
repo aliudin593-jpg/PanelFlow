@@ -327,7 +327,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
                   {renaming === f.path ? nameBox(f) : <div className="text-sm font-semibold truncate">{f.name}</div>}
                   {f.rel && <div className="text-[11px] text-foreground/40 truncate">{f.rel}</div>}
                 </div>
-                <div className="text-xs text-foreground/50 space-y-1">{asChapter ? <><div className="flex items-center gap-2">{f.panels} panel · {f.pages} asli{cutPill(f)}</div><Steps f={f} /></> : <div className="flex items-center gap-2">{`${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}{addPill(f)}</div>}</div>
+                <div className="text-xs text-foreground/50 space-y-1">{asChapter ? <><div className="flex items-center gap-2">{f.panels} panel · {f.pages} asli{cutPill(f)}</div><Steps f={f} /></> : <div className="flex items-center gap-2">{level === 'kategori' || f.cut === undefined ? `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}` : <span title="chapter yang sudah dipotong / semua chapter"><b className={f.cut >= f.sub ? 'text-emerald-400' : 'text-foreground/80'}>{f.cut}/{f.sub}</b> chapter terpotong</span>}{addPill(f)}</div>}</div>
                 <div className="relative h-8">{tools(f, true)}</div>
               </div>
             );
@@ -351,7 +351,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
                 <div className={`${view === 'small' ? 'p-2' : 'p-3'} space-y-0.5 bg-background`}>
                   {nameBox(f)}
                   <div className="text-[10px] font-bold text-foreground/40 uppercase tracking-widest truncate">
-                    {f.rel ? f.rel.split(/[\\/]/).slice(0, -1).join(' › ') || 'Kategori' : asChapter ? `${f.panels} panel · ${f.pages} asli` : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}
+                    {f.rel ? f.rel.split(/[\\/]/).slice(0, -1).join(' › ') || 'Kategori' : asChapter ? `${f.panels} panel · ${f.pages} asli` : level !== 'kategori' && f.cut !== undefined ? `${f.cut}/${f.sub} chapter terpotong` : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}
                   </div>
                   {view !== 'small' && <Steps f={f} />}
                   {addPill(f) && <div className="pt-1">{addPill(f)}</div>}
