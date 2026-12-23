@@ -257,6 +257,8 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
 
   return (
     <div className="space-y-5">
+      {/* frozen top: header, selection bar and column titles stay visible while the list scrolls */}
+      <div className="sticky -top-5 z-30 -mx-6 px-6 pt-5 pb-3 space-y-3 bg-background border-b border-border/40">
       {/* header: back + path + search + add */}
       <div className="flex items-center gap-3">
         {list && !list.atRoot && (
@@ -291,7 +293,7 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
         setPicked([]); setQuery(''); load(list?.dir || null);
       }} />}
       {picked.length > 0 && (
-        <div className="sticky top-0 z-30 flex flex-wrap items-center gap-2 rounded-xl border border-blue-500/40 bg-blue-500/10 backdrop-blur px-3 py-2 text-sm">
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-500/40 bg-blue-500/10 backdrop-blur px-3 py-2 text-sm">
           <b>{picked.length} dipilih</b>
           <button className="text-xs text-blue-300 hover:underline" onClick={() => setPicked(rows.map((f) => f.path))}>Pilih semua</button>
           <div className="ml-auto flex gap-2">
@@ -305,13 +307,16 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
       )}
 
       {results && <div className="text-xs text-foreground/50">{results.length ? `Hasil pencarian "${query}"` : `Tidak ada yang cocok dengan "${query}"`}</div>}
+      {view === 'details' && (
+        <div className="grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-2 text-[11px] uppercase tracking-wider text-foreground/40 rounded-xl border border-border/60 bg-foreground/[0.03]">
+          <span /><span>Nama</span><span>Isi</span><span />
+        </div>
+      )}
+      </div>
 
       {/* folders: details list or icon grid (small / medium / large), like Windows Explorer */}
       {view === 'details' ? (
         <div ref={listRef} className="rounded-2xl border border-border/60 overflow-hidden">
-          <div className="grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-2 text-[11px] uppercase tracking-wider text-foreground/40 border-b border-border/60 bg-foreground/[0.03]">
-            <span /><span>Nama</span><span>Isi</span><span />
-          </div>
           {rows.map((f, idx) => {
             const sel = selectedChapter === f.path || picked.includes(f.path) || flash === f.path;
             const asChapter = level === 'chapter' || f.isChapter;

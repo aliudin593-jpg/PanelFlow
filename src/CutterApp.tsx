@@ -637,9 +637,10 @@ export default function CutterApp() {
 
   const field = 'w-full h-11 rounded-xl bg-foreground/5 border border-border px-3 text-sm outline-none focus:border-blue-500 [color-scheme:dark] [&_option]:bg-[#0b0f1a] [&_option]:text-white';
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div className="h-screen flex flex-col bg-background text-foreground">
       <Toaster position="top-center" richColors />
-      <header className="flex items-center gap-3 px-6 py-3 border-b border-border/50">
+      {/* the top bar stays put; only the page below it scrolls (like a frozen pane) */}
+      <header className="shrink-0 z-40 flex items-center gap-3 px-6 py-3 border-b border-border/50 bg-background">
         <Scissors className="w-6 h-6 text-blue-400" />
         <h1 className="text-lg font-black tracking-tight">PanelFlow Potong</h1>
         <nav className="ml-4 flex gap-1 rounded-xl bg-foreground/5 p-1 text-sm">
@@ -658,7 +659,7 @@ export default function CutterApp() {
         </div>
       </header>
 
-      <main className={`w-full px-6 py-5 grid gap-6 ${showSide ? 'lg:grid-cols-[1fr_280px]' : ''}`}>
+      <main data-scroll-root className={`flex-1 min-h-0 overflow-y-auto w-full px-6 py-5 grid gap-6 content-start ${showSide ? 'lg:grid-cols-[1fr_280px]' : ''}`}>
         <section className="space-y-5">
           <VideoJob request={videoReq} onClose={() => setVideoReq(null)} videoDir={info ? info.root + (info.root.includes('\\') ? '\\' : '/') + 'Video' : null} />
           {page === 'videos' && <VideosView />}
