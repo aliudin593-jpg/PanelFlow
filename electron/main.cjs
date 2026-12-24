@@ -207,7 +207,13 @@ function registerIpc() {
     const isChapter = fs.existsSync(path.join(full, POT)) || fs.existsSync(path.join(full, ASLI));
     // a title: how many of its chapters already have cut panels (shown as "56/80 terpotong")
     const cut = isChapter ? undefined : kids.filter((k) => { try { return fs.readdirSync(path.join(full, k, POT)).some((f) => IMG.test(f)); } catch { return false; } }).length;
-    return { name, path: full, isChapter, panels, pages, sub, cut, ...(isChapter ? chapterStatus(full, panels) : {}) };
+    // a title: chapters whose panels were deleted after their video was made ("selesai": video kept, no pages or panels left)
+    const done = isChapter ? undefined : kids.filter((k) => {
+      const c = path.join(full, k);
+      if (images(path.join(c, POT)).length || images(path.join(c, ASLI)).length) return false;
+      try { return fs.readdirSync(path.join(root(), 'Video', ...chapterRel(c))).some((f) => /\.mp4$/i.test(f)); } catch { return false; }
+    }).length;
+    return { name, path: full, isChapter, panels, pages, sub, cut, done, ...(isChapter ? chapterStatus(full, panels) : {}) };
   };
   ipcMain.handle('explorer:list', (_e, dir) => {
     const base = panelsRoot();

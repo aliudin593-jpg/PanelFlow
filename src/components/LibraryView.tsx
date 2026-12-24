@@ -1,6 +1,6 @@
 // Library: Kategori tiles -> Judul cards -> Chapter cards, all straight from the
 // folders in <PanelFlow>\Panels. Like the first PanelFlow library, but on disk.
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { ChevronLeft, Plus, Scissors, FolderInput, Trash2, Pencil, ExternalLink, ImageIcon, Search, X, Loader2, FolderOpen, List, Grid3X3, LayoutGrid, Square, Check, Film } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -239,7 +239,19 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
     ? <input autoFocus value={name} onClick={(e) => e.stopPropagation()} onChange={(e) => setName(e.target.value)} onBlur={() => rename(f.path)} onKeyDown={(e) => { if (e.key === 'Enter') rename(f.path); if (e.key === 'Escape') setRenaming(null); }} className="w-full h-7 px-2 rounded bg-background border border-blue-500 text-sm text-foreground" />
     : <div className="font-black truncate uppercase tracking-tight text-sm">{f.name}</div>;
 
-  const rows = results ?? list?.folders ?? [];
+  // titles whose chapters all have a video and whose panels were deleted go to their own section at the bottom
+  const finished = (f: ExplorerFolder) => level === 'judul' && !f.rel && !results && (f.done ?? 0) > 0 && f.done === f.sub;
+  const allRows = results ?? list?.folders ?? [];
+  const rows = level === 'judul' && !results ? [...allRows.filter((f) => !finished(f)), ...allRows.filter(finished)] : allRows;
+  const firstDone = rows.findIndex(finished);
+  const doneHeader = (grid: boolean) => (
+    <div key="selesai-header" className={`${grid ? 'col-span-full' : ''} flex items-center gap-2 px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-emerald-400 bg-emerald-500/5 border-y border-emerald-500/20`}>
+      <Check className="w-3.5 h-3.5" />Selesai: video per chapter sudah ada, panel sudah dihapus
+    </div>
+  );
+  const titleInfo = (f: ExplorerFolder) => finished(f)
+    ? <span title="semua chapter sudah punya video; panel asli dan potongan sudah dihapus"><b className="text-emerald-400">✓ Selesai</b> · {f.done} video</span>
+    : <span title="chapter yang sudah dipotong / semua chapter"><b className={(f.cut ?? 0) >= f.sub ? 'text-emerald-400' : 'text-foreground/80'}>{f.cut}/{f.sub}</b> chapter terpotong{(f.done ?? 0) > 0 && <span className="text-emerald-400/80"> · {f.done} selesai</span>}</span>;
   rowsRef = rows;
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -318,18 +330,21 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
       {view === 'details' ? (
         <div ref={listRef} className="rounded-2xl border border-border/60 overflow-hidden">
           {rows.map((f, idx) => {
+            const head = idx === firstDone ? doneHeader(false) : null;
             const sel = selectedChapter === f.path || picked.includes(f.path) || flash === f.path;
             const asChapter = level === 'chapter' || f.isChapter;
             return (
-              <div key={f.path} data-row={idx} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
+              <Fragment key={f.path}>{head}
+              <div data-row={idx} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group grid grid-cols-[56px_1fr_280px_120px] items-center gap-3 px-3 py-1.5 border-b border-border/30 last:border-0 cursor-pointer select-none ${sel ? 'bg-blue-500/15' : 'hover:bg-foreground/5'}`}>
                 <div className="relative w-12 h-12 rounded-md overflow-hidden"><Thumb dir={f.path} box="w-12 h-12" />{box(f, idx, 'absolute top-0.5 left-0.5')}</div>
                 <div className="min-w-0">
                   {renaming === f.path ? nameBox(f) : <div className="text-sm font-semibold truncate">{f.name}</div>}
                   {f.rel && <div className="text-[11px] text-foreground/40 truncate">{f.rel}</div>}
                 </div>
-                <div className="text-xs text-foreground/50 space-y-1">{asChapter ? <><div className="flex items-center gap-2">{f.panels} panel · {f.pages} asli{cutPill(f)}</div><Steps f={f} /></> : <div className="flex items-center gap-2">{level === 'kategori' || f.cut === undefined ? `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}` : <span title="chapter yang sudah dipotong / semua chapter"><b className={f.cut >= f.sub ? 'text-emerald-400' : 'text-foreground/80'}>{f.cut}/{f.sub}</b> chapter terpotong</span>}{addPill(f)}</div>}</div>
+                <div className="text-xs text-foreground/50 space-y-1">{asChapter ? <><div className="flex items-center gap-2">{f.panels} panel · {f.pages} asli{cutPill(f)}</div><Steps f={f} /></> : <div className="flex items-center gap-2">{level === 'kategori' || f.cut === undefined ? `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}` : titleInfo(f)}{!finished(f) && addPill(f)}</div>}</div>
                 <div className="relative h-8">{tools(f, true)}</div>
               </div>
+              </Fragment>
             );
           })}
           {level === 'chapter' && !results && onAddChapter && list && (
@@ -341,23 +356,26 @@ export function LibraryView({ dir, onDirChange, refreshKey, selectedChapter, onS
       ) : (
         <div ref={listRef} className={`grid ${GRID[view]}`}>
           {rows.map((f, idx) => {
+            const head = idx === firstDone ? doneHeader(true) : null;
             const sel = selectedChapter === f.path || picked.includes(f.path) || flash === f.path;
             const asChapter = level === 'chapter' || f.isChapter;
             return (
-              <div key={f.path} data-row={idx} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group relative rounded-2xl overflow-hidden border-2 cursor-pointer select-none transition-all ${sel ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-border hover:border-blue-500/40'}`}>
+              <Fragment key={f.path}>{head}
+              <div data-row={idx} onClick={(e) => click(e, f, idx)} onDoubleClick={() => { setPicked([]); if (f.isChapter && onCutChapter && f.pages > 0) { onCutChapter(f.path); return; } if (level !== 'chapter' || f.rel) open(f); }} className={`group relative rounded-2xl overflow-hidden border-2 cursor-pointer select-none transition-all ${sel ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-border hover:border-blue-500/40'}`}>
                 {box(f, idx, 'absolute top-2 left-2')}
                 {tools(f)}
                 <Thumb dir={f.path} tall={!asChapter} />
                 <div className={`${view === 'small' ? 'p-2' : 'p-3'} space-y-0.5 bg-background`}>
                   {nameBox(f)}
                   <div className="text-[10px] font-bold text-foreground/40 uppercase tracking-widest truncate">
-                    {f.rel ? f.rel.split(/[\\/]/).slice(0, -1).join(' › ') || 'Kategori' : asChapter ? `${f.panels} panel · ${f.pages} asli` : level !== 'kategori' && f.cut !== undefined ? `${f.cut}/${f.sub} chapter terpotong` : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}
+                    {f.rel ? f.rel.split(/[\\/]/).slice(0, -1).join(' › ') || 'Kategori' : asChapter ? `${f.panels} panel · ${f.pages} asli` : level !== 'kategori' && f.cut !== undefined ? (finished(f) ? `✓ Selesai · ${f.done} video` : `${f.cut}/${f.sub} chapter terpotong${f.done ? ` · ${f.done} selesai` : ''}`) : `${f.sub} ${level === 'kategori' ? 'judul' : 'chapter'}`}
                   </div>
                   {view !== 'small' && <Steps f={f} />}
                   {addPill(f) && <div className="pt-1">{addPill(f)}</div>}
                   {cutPill(f) && <div className="pt-1">{cutPill(f)}</div>}
                 </div>
               </div>
+              </Fragment>
             );
           })}
           {level === 'chapter' && !results && onAddChapter && list && (

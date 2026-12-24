@@ -30,7 +30,7 @@ export interface VideoJob {
 }
 
 export interface CutterTarget { panels: string; pages: string; existing: number }
-export interface ExplorerFolder { name: string; path: string; isChapter: boolean; panels: number; pages: number; sub: number; cut?: number; rel?: string; texts?: number; audio?: number; video?: string | null; scriptDone?: boolean }
+export interface ExplorerFolder { name: string; path: string; isChapter: boolean; panels: number; pages: number; sub: number; cut?: number; done?: number; rel?: string; texts?: number; audio?: number; video?: string | null; scriptDone?: boolean }
 export interface ExplorerListing { dir: string; root: string; atRoot: boolean; crumbs: { name: string; path: string }[]; folders: ExplorerFolder[]; here: { panels: number; pages: number; isChapter: boolean } }
 export interface SuwayomiChapter { kategori: string; judul: string; chapter: string; pages: number; dir: string }
 export interface SuwayomiRun { imported: SuwayomiChapter[]; waiting: number; errors: string[]; at: number }
