@@ -3,6 +3,9 @@
 import type { Project } from '../types';
 import type { CutRecord, StyleProfile } from './cutLearning';
 
+/** A batch that is not saved yet. Boxes are 0-1000 of their own chapter. */
+export interface DraftBox { x: number; y: number; width: number; height: number }
+export interface BatchDraft { v: 1; at: string; chapters: { dir: string; name: string; suggested: DraftBox[]; boxes: DraftBox[] }[] }
 export interface DesktopPaths {
   dataDir: string;
   projectDir: string;
@@ -27,7 +30,7 @@ export interface VideoJob {
 }
 
 export interface CutterTarget { panels: string; pages: string; existing: number }
-export interface ExplorerFolder { name: string; path: string; isChapter: boolean; panels: number; pages: number; sub: number; rel?: string; texts?: number; audio?: number; video?: string | null; scriptDone?: boolean }
+export interface ExplorerFolder { name: string; path: string; isChapter: boolean; panels: number; pages: number; sub: number; cut?: number; done?: number; rel?: string; texts?: number; audio?: number; video?: string | null; scriptDone?: boolean }
 export interface ExplorerListing { dir: string; root: string; atRoot: boolean; crumbs: { name: string; path: string }[]; folders: ExplorerFolder[]; here: { panels: number; pages: number; isChapter: boolean } }
 export interface SuwayomiChapter { kategori: string; judul: string; chapter: string; pages: number; dir: string }
 export interface SuwayomiRun { imported: SuwayomiChapter[]; waiting: number; errors: string[]; at: number }
@@ -65,7 +68,11 @@ export interface DesktopApi {
   beep3(): Promise<boolean>;
   onAgentEvent(cb: (ev: { id: number; type: 'start' | 'text' | 'tool' | 'result' | 'error' | 'end'; text?: string; ok?: boolean; code?: number; chapters?: string[]; logFile?: string; kind?: 'script' | 'full' | 'render' }) => void): () => void;
   inspectFolder(dir: string): Promise<{ chapterDir: string; panels: string; pages: string; existing: number; pagesExisting: number; meta: { kategori: string; judul: string; chapter: string } }>;
-  loadPages(dir: string): Promise<string[]>;
+  /** use loadPages / saveCuts of bigFiles.ts: these two must not carry a whole chapter in one message */
+  loadPages(dir: string, from?: number, count?: number): Promise<string[]>;
+  stageImage(url: string): Promise<string>;
+  /** copy the panels that are about to be replaced to _Arsip */
+  archivePanels(q: { from: string; to: string }): Promise<number>;
   suwayomiGet(): Promise<SuwayomiStatus>;
   suwayomiSet(patch: { enabled?: boolean; kategori?: string }): Promise<boolean>;
   suwayomiChooseDir(): Promise<string | null>;
@@ -74,6 +81,9 @@ export interface DesktopApi {
   suwayomiSkipExisting(): Promise<number>;
   onSuwayomiImported(cb: (ev: { imported: SuwayomiChapter[]; done: boolean }) => void): () => void;
   saveCuts(job: { panelsDir: string; pagesDir: string | null; panels: string[]; pages: string[]; mode: 'replace' | 'append'; meta: Record<string, string> }): Promise<{ written: number; panelsDir: string }>;
+  /** boxes of an unfinished batch, kept on disk; null = finished. `fresh` keeps a copy of the one before it */
+  draftSave?(draft: BatchDraft | null, fresh?: boolean): Promise<boolean>;
+  draftGet?(): Promise<BatchDraft | null>;
   openDir(dir: string): Promise<string>;
   getPaths(): Promise<DesktopPaths>;
   openFolder(which: keyof DesktopPaths): Promise<string>;

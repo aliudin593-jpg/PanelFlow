@@ -40,8 +40,12 @@ contextBridge.exposeInMainWorld('panelflow', {
   suwayomiRun: () => ipcRenderer.invoke('suwayomi:run'),
   suwayomiSkipExisting: () => ipcRenderer.invoke('suwayomi:skipExisting'),
   onSuwayomiImported: (cb) => { const f = (_e, ev) => cb(ev); ipcRenderer.on('suwayomi:imported', f); return () => ipcRenderer.removeListener('suwayomi:imported', f); },
-  loadPages: (dir) => ipcRenderer.invoke('cutter:loadPages', dir),
+  loadPages: (dir, from, count) => ipcRenderer.invoke('cutter:loadPages', dir, from, count),
+  stageImage: (url) => ipcRenderer.invoke('cutter:stage', url),
+  archivePanels: (q) => ipcRenderer.invoke('cutter:archive', q),
   saveCuts: (job) => ipcRenderer.invoke('cutter:save', job),
+  draftSave: (draft, fresh) => ipcRenderer.invoke('draft:save', draft, fresh),
+  draftGet: () => ipcRenderer.invoke('draft:get'),
   openDir: (dir) => ipcRenderer.invoke('cutter:open', dir),
 
   recordCuts: (records) => ipcRenderer.invoke('cuts:record', records),

@@ -15,6 +15,8 @@ interface Rect {
 }
 
 interface ManualPanelSelectorProps {
+  /** labelled lines across the strip (0-1000), e.g. where each chapter of a batch starts */
+  marks?: { y: number; label: string }[];
   images: string[];
   initialPageIndex?: number;
   initialRects?: { pageIndex: number; rects: Rect[] }[];
@@ -33,6 +35,8 @@ interface ManualPanelSelectorProps {
   title?: string;
   /** all pages as one long strip with no gap (boxes are in 0-1000 of the whole strip, returned as page 0) */
   strip?: StripLayout;
+  /** the boxes after every change (for autosave) */
+  onChange?: (rects: Rect[]) => void;
 }
 
 
@@ -56,7 +60,7 @@ export function topDownOrder(rects: { y: number; height: number }[]): number[] {
   return rows.flatMap((r) => r.sort((a, b) => a - b));
 }
 
-export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip, title }: ManualPanelSelectorProps) {
+export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects = [], onComplete, onCancel, onSuggest, localOnly, finishLabel, strip, title, marks, onChange }: ManualPanelSelectorProps) {
   const pageCount = strip ? 1 : images.length;
   const [suggestions, setSuggestions] = useState<Record<number, { source: SuggestionSource; rects: Rect[] }>>({});
   const [suggesting, setSuggesting] = useState<null | 'local-style' | 'gemini-style'>(null);
@@ -70,7 +74,7 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   const [resizeHandle, setResizeHandle] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   // a chapter opens at 30% (Dicky's preference): the whole long strip is in view
-  const START_ZOOM = 0.3;
+  const START_ZOOM = 0.2;
   const [zoom, setZoom] = useState(START_ZOOM);
   const [fitMode, setFitMode] = useState<'screen' | 'width' | 'height'>('width');
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(strip ? { w: strip.width, h: strip.height } : null);
@@ -137,6 +141,27 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   const dispW = Math.round(baseW * zoom);
   const dispH = Math.round(dispW * ratio);
 
+  // a batch has hundreds of long pages: only those near the screen get an image
+  const [near, setNear] = useState<[number, number]>([0, 0]);
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el || !strip) return;
+    const look = () => {
+      const k = dispH / strip.height, from = el.scrollTop - PAD_TOP - el.clientHeight * 1.5, to = el.scrollTop - PAD_TOP + el.clientHeight * 2.5;
+      let a = strip.pages.findIndex((p) => (p.top + p.height) * k > from), b = a;
+      if (a < 0) a = b = strip.pages.length - 1;
+      while (b + 1 < strip.pages.length && strip.pages[b + 1].top * k < to) b++;
+      setNear((n) => (n[0] === a && n[1] === b ? n : [a, b]));
+    };
+    look();
+    el.addEventListener('scroll', look, { passive: true });
+    return () => el.removeEventListener('scroll', look);
+  }, [strip, dispH, viewport]);
+
+  // the first run still has the empty list from before the boxes were filled in
+  const changes = useRef(0);
+  useEffect(() => { if (changes.current++) onChange?.(currentPageRects); }, [currentPageRects]);
+
   // keep the point under the mouse fixed when zooming with Ctrl + wheel
   useLayoutEffect(() => {
     const a = zoomAnchor.current;
@@ -157,8 +182,9 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
   };
 
   const handleNext = () => {
-    saveCurrentPageRects();
+    // on the last page nothing is stored first: if the caller keeps the cutter open, the view stays where it is
     if (currentPageIndex < pageCount - 1) {
+      saveCurrentPageRects();
       setCurrentPageIndex(currentPageIndex + 1);
     } else {
       const finalRects = allRects.filter(r => r.pageIndex !== currentPageIndex);
@@ -350,14 +376,14 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
         zoomAnchor.current = { fx: (e.clientX - r.left) / r.width, fy: (e.clientY - r.top) / r.height, cx: e.clientX, cy: e.clientY };
       }
       const factor = e.deltaY > 0 ? 0.9 : 1.1;
-      setZoom(z => Math.max(0.2, Math.min(6, z * factor)));
+      setZoom(z => Math.max(0.1, Math.min(6, z * factor)));
     };
     container.addEventListener('wheel', handleWheelNative, { passive: false });
     return () => container.removeEventListener('wheel', handleWheelNative);
   }, []);
 
   const handleZoom = (delta: number) => {
-    setZoom(prev => Math.max(0.2, Math.min(6, prev + delta)));
+    setZoom(prev => Math.max(0.1, Math.min(6, prev + delta)));
   };
 
   const resetZoom = () => {
@@ -476,8 +502,8 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
           >
             {strip ? (
               <div ref={(el) => { imgRef.current = el; }} className="pointer-events-none w-full h-full flex flex-col">
-                {strip.pages.map((p, i) => (
-                  <img key={i} src={p.url} draggable={false} className="block w-full shrink-0" style={{ height: `${(p.height / strip.height) * 100}%` }} alt="" />
+                {strip.pages.map((p, i) => i < near[0] || i > near[1] ? <div key={i} className="shrink-0" style={{ height: `${(p.height / strip.height) * 100}%` }} /> : (
+                  <img key={i} decoding="async" src={p.url} draggable={false} className="block w-full shrink-0" style={{ height: `${(p.height / strip.height) * 100}%` }} alt="" />
                 ))}
               </div>
             ) : (
@@ -491,6 +517,12 @@ export function ManualPanelSelector({ images, initialPageIndex = 0, initialRects
             />
             )}
             
+            {marks?.map((m) => (
+              <div key={m.label} className="absolute inset-x-0 border-t-4 border-amber-400 pointer-events-none z-20" style={{ top: `${m.y / 10}%` }}>
+                <span className="absolute left-0 top-0 max-w-full truncate bg-amber-400 text-black text-[11px] font-extrabold px-2 py-0.5">{m.label}</span>
+              </div>
+            ))}
+
             {currentPageRects.map((rect, i) => {
               const sel = selectedIndex === i;
               return (

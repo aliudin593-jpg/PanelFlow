@@ -9,7 +9,7 @@ import type { Box, CutRecord } from './cutLearning';
 
 interface Gray { W: number; H: number; g: Uint8Array }
 
-function loadImage(url: string): Promise<HTMLImageElement> {
+export function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
@@ -18,7 +18,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
-function toGray(img: HTMLImageElement, W: number, H: number): Gray {
+export function toGray(img: HTMLImageElement, W: number, H: number): Gray {
   W = Math.max(1, Math.round(W)); H = Math.max(1, Math.round(H));
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
@@ -61,12 +61,12 @@ const FINE_W = 480;
 /** mean grey-level error (0..255) a real match stays under */
 export const MATCH_MAX_ERROR = 24;
 
-interface PageCache { img: HTMLImageElement; url: string; coarse?: Gray; fine?: Gray }
+export interface PageCache { img: HTMLImageElement; url: string; coarse?: Gray; fine?: Gray }
 
 interface Hit { x: number; y: number; w: number; h: number; err: number }
 
 /** Where is `panel` on `page`? Box as fractions of the page, or null. */
-function locate(page: PageCache, panel: HTMLImageElement): Hit | null {
+export function locate(page: PageCache, panel: HTMLImageElement): Hit | null {
   const PW = page.img.naturalWidth, PH = page.img.naturalHeight;
   const pw = panel.naturalWidth, ph = panel.naturalHeight;
   // panel px -> page px. 1 = cropped at full resolution (PanelFlow and most editors);

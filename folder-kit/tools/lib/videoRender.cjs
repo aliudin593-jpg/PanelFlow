@@ -12,7 +12,8 @@ const MOTIONS = ['zoomin', 'panright', 'zoomout', 'panup', 'zoomin', 'panleft', 
 /** Length of the quick cut used when a panel "jumps in". */
 const JUMP_CUT = 0.12;
 /** Directions the camera slides along a long panel, taken in turn. */
-const SCROLLS = { tall: ['scrolldown', 'scrollup'], wide: ['scrollright', 'scrollleft'] };
+// Dicky, 13 Dec 2026: only ever top to bottom (no bottom-to-top, no sideways slides)
+const SCROLLS = { tall: ['scrolldown'], wide: ['scrolldown'] };
 /** Directions for a normal panel that jumps in, then zooms and slides. */
 const JUMP_MOVES = ['panright', 'pandown', 'panleft', 'panup'];
 
@@ -132,15 +133,34 @@ function buildFfmpegArgs(job) {
     subIndex[i] = inputIndex++;
   });
 
+  // side by side: the two halves are extra pictures laid over the backdrop
+  const halfIndex = {};
+  job.segments.forEach((seg, i) => {
+    if (!seg.split) return;
+    halfIndex[i] = [seg.split.left, seg.split.right].map((p) => { args.push('-loop', '1', '-framerate', String(fps), '-t', plan[i].length.toFixed(3), '-i', p); return inputIndex++; });
+  });
+
+  // panels in a row: one extra picture per panel
+  const rowIndex = {};
+  job.segments.forEach((seg, i) => {
+    if (!seg.row) return;
+    rowIndex[i] = seg.row.slots.map((s) => { args.push('-loop', '1', '-framerate', String(fps), '-t', plan[i].length.toFixed(3), '-i', s.file); return inputIndex++; });
+  });
+
   const audioLabels = [];
   job.segments.forEach((seg, i) => {
     if (!seg.audioPath) return;
-    args.push('-i', seg.audioPath);
-    const delay = Math.round(plan[i].audioStart * 1000);
+    // a side-by-side scene carries the narration of both panels, one after the other
+    const voices = seg.audios ? seg.audios.map(([f, at]) => [f, at / speed]) : [[seg.audioPath, 0]];
+    if (seg.audioPath2) voices.push([seg.audioPath2, seg.audioOffset2 / speed]);
+    voices.forEach(([file, after], k) => {
+    args.push('-i', file);
+    const delay = Math.round((plan[i].audioStart + after) * 1000), id = k ? `a${i}b${k}` : `a${i}`;
     const chain = ['aresample=48000', 'aformat=channel_layouts=stereo', ...atempoChain(speed), `adelay=${delay}|${delay}`];
-    filters.push(`[${inputIndex}:a]${chain.join(',')}[a${i}]`);
-    audioLabels.push(`[a${i}]`);
+    filters.push(`[${inputIndex}:a]${chain.join(',')}[${id}]`);
+    audioLabels.push(`[${id}]`);
     inputIndex++;
+    });
   });
 
   let musicIndex = null;
@@ -155,7 +175,32 @@ function buildFfmpegArgs(job) {
   let scrolls = 0, jumps = 0;
   job.segments.forEach((seg, i) => {
     const W = job.width, H = job.height, L = plan[i].length;
-    let fit, move;
+    let fit, move, src = `[${i}:v]`;
+    if (seg.row) {
+      // each panel appears when its narration starts and stays; it glides in from the left (the first one from
+      // off screen), and the panels before it dim a little so the eye follows the voice
+      const ease = (t0, d) => `pow(1-min(max((t-${t0.toFixed(3)})/${d},0),1),3)`;
+      const at = seg.row.at.map((a) => plan[i].tin + a / (job.speed || 1));
+      let cur = `[${i}:v]setsar=1,fps=${fps}`;
+      seg.row.slots.forEach((s, j) => {
+        filters.push(`${cur}[rb${i}_${j}]`);
+        filters.push(`[${rowIndex[i][j]}:v]format=rgba,fps=${fps},fade=t=in:st=${at[j].toFixed(3)}:d=0.3:alpha=1[rp${i}_${j}]`);
+        const x = j === 0 ? `${s.x}-${s.x + s.w}*${ease(at[j], 0.55)}` : `${s.x}-70*${ease(at[j], 0.4)}`;
+        const dim = j > 0 ? `,drawbox=x=${seg.row.slots[j - 1].x}:y=${seg.row.slots[j - 1].y}:w=${seg.row.slots[j - 1].w}:h=${seg.row.slots[j - 1].h}:color=black@0.32:t=fill:enable='gte(t,${at[j].toFixed(3)})'` : '';
+        cur = `[rb${i}_${j}][rp${i}_${j}]overlay=x='${x}':y=${s.y}:enable='gte(t,${at[j].toFixed(3)})'${dim}`;
+      });
+      filters.push(`${cur}[rc${i}]`);
+      src = `[rc${i}]`;
+      fit = 'setsar=1'; move = null;
+    } else if (seg.split) {
+      // both halves slide in from the sides and meet in the middle, then each moves slowly on its own
+      const hw = Math.round(W / 4) * 2, away = `pow(1-min(t/0.45,1),3)`;
+      const mv = (k) => { const m = job.motion === false ? null : motionFilter(k, hw, H, L, 0.07); return m ? m + ',setsar=1' : 'setsar=1'; };
+      filters.push(`[${halfIndex[i][0]}:v]${mv('zoomin')},fps=${fps}[hl${i}]`, `[${halfIndex[i][1]}:v]${mv('zoomout')},fps=${fps}[hr${i}]`);
+      filters.push(`[${i}:v]setsar=1,fps=${fps}[hb${i}]`, `[hb${i}][hl${i}]overlay=x='-${hw}*${away}':y=0[hc${i}]`, `[hc${i}][hr${i}]overlay=x='${W - hw}+${hw}*${away}':y=0[hd${i}]`);
+      src = `[hd${i}]`;
+      fit = 'setsar=1'; move = null;
+    } else
     if (seg.scroll) {
       // long panel: already zoomed to fill the screen, the camera slides along it
       fit = 'setsar=1';
@@ -168,13 +213,13 @@ function buildFfmpegArgs(job) {
         : seg.motion || MOTIONS[(i + motionOffset) % MOTIONS.length];
       move = kind ? motionFilter(kind, W, H, L, seg.jump ? 0.16 : undefined) : null;
     }
-    if (seg.jump && i > 0) move = (move ? move + ',' : '') + jumpInFilter(W, H);
+    if (seg.jump && i > 0 && !seg.split && !seg.row) move = (move ? move + ',' : '') + jumpInFilter(W, H);
     if (subIndex[i] === undefined) {
-      filters.push(`[${i}:v]${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps},format=yuv420p[v${i}]`);
+      filters.push(`${src}${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps},format=yuv420p[v${i}]`);
     } else {
       const L = plan[i].length;
       const fadeIn = Math.min(0.4, L / 4), fadeOut = Math.min(0.35, L / 4);
-      filters.push(`[${i}:v]${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps}[m${i}]`);
+      filters.push(`${src}${fit}${move ? ',' + move + ',setsar=1' : ''},fps=${fps}[m${i}]`);
       filters.push(`[${subIndex[i]}:v]format=rgba,fps=${fps},fade=t=in:st=${(plan[i].tin * 0.5).toFixed(3)}:d=${fadeIn.toFixed(3)}:alpha=1,fade=t=out:st=${Math.max(0, L - (i < job.segments.length - 1 ? plan[i + 1].tin : 0) - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}:alpha=1[s${i}]`);
       filters.push(`[m${i}][s${i}]overlay=0:0:format=auto,format=yuv420p[v${i}]`);
     }
@@ -205,11 +250,13 @@ function buildFfmpegArgs(job) {
   }
 
   const crf = { Low: 28, Medium: 23, High: 18 }[job.quality || 'High'] ?? 20;
+  // a fast preset keeps the same picture by spending more bits (Dicky: big files are fine): 2 steps better quality
+  const crfUsed = /fast/.test(job.preset || '') ? Math.max(12, crf - 2) : crf;
   args.push(
     '-filter_complex', filters.join(';'),
     '-map', videoOut, '-map', audioOut,
     '-t', total.toFixed(3),
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', String(crf), '-pix_fmt', 'yuv420p',
+    '-c:v', 'libx264', '-preset', job.preset || 'medium', '-crf', String(crfUsed), '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '192k',
     '-movflags', '+faststart',
     job.outPath,
